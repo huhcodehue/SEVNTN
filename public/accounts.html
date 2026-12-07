@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>X accounts · Bluebee</title>
+  <style>html.auth-pending body{visibility:hidden}</style>
+  <script src="/assets/auth-guard.js"></script>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/admin.css">
+</head>
+<body class="dashboard-body">
+  <div class="app-frame">
+    <!-- Sidebar: the menu and user box are filled in by shell.js for your role -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <a href="/"><span><strong>Bluebee</strong></span></a>
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">×</button>
+      </div>
+      <nav class="sidebar-nav"></nav>
+      <div class="sidebar-user"></div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <div class="main-column">
+      <button type="button" class="menu-toggle floating-menu" id="menuToggle" aria-label="Open navigation">☰</button>
+      <main class="content-shell">
+        <section class="page-head">
+          <div>
+            <h1>X accounts</h1>
+            <p>Add the X accounts this workspace posts from, and keep each account’s posting session up to date.</p>
+          </div>
+        </section>
+        <div class="notice-box">Each account needs its <strong>Ads account ID</strong> and the cookies from x.com while signed in as that account: <code>auth_token</code>, <code>ct0</code>, and for 2FA accounts also <code>twid</code> and <code>kdt</code>. Treat the cookies like a password. They are stored encrypted and are never shown again.</div>
+        <div class="two-col" id="accountsLayout">
+          <section class="panel" id="addPanel">
+            <div class="section-head"><div><span class="eyebrow">Connect</span><h2>Add an X account</h2></div></div>
+            <p class="usage-line" id="usageLine"></p>
+            <form class="stack" id="accountForm">
+              <label>Label<input name="label" required maxlength="60" placeholder="Main account"></label>
+              <label>X username <span class="optional">optional</span><input name="username" maxlength="16" placeholder="@username"></label>
+              <label>Ads account ID<input name="adsAccountId" required placeholder="18ce55xmjw6" autocomplete="off"></label>
+              <label>X cookies<input type="password" name="cookie" required autocomplete="new-password" placeholder="auth_token=…; ct0=…; twid=…; kdt=…"></label>
+              <button class="button" type="submit" id="accountSubmit">Save account</button>
+            </form>
+          </section>
+          <section class="panel">
+            <div class="section-head"><div><span class="eyebrow">Connected</span><h2>Your accounts</h2></div></div>
+            <div class="account-list" id="accountList"></div>
+            <div class="empty-state" id="accountEmpty" hidden>No X accounts yet. Add one to start posting.</div>
+          </section>
+        </div>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      </main>
+    </div>
+  </div>
+
+  <script src="/assets/common.js"></script>
+  <script src="/assets/shell.js"></script>
+  <script src="/assets/accounts.js"></script>
+</body>
+</html>
