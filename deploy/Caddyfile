@@ -1,0 +1,14 @@
+# /etc/caddy/Caddyfile  - replace app.example.com with your domain (its DNS A record must point at this server).
+# Caddy gets and renews the HTTPS certificate automatically.
+app.example.com {
+	encode zstd gzip
+
+	# Largest request body (video uploads). Keep this above MAX_UPLOAD_MB in .env.
+	request_body {
+		max_size 600MB
+	}
+
+	reverse_proxy 127.0.0.1:3000 {
+		flush_interval -1
+	}
+}
