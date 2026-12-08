@@ -6,6 +6,7 @@
 //   Open        = the super admin steps INTO a publisher's workspace (acts as its owner) and can leave again
 const express = require('express');
 const db = require('../services/db');
+const kv = require('../services/kv');
 const auth = require('../services/auth');
 const secure = require('../services/secure');
 
@@ -24,7 +25,7 @@ const publicPublisher = (p, owner) => ({
 /* ---------- overview ---------- */
 router.get('/overview', wrap(async (req, res) => {
   const [metrics, pubs, activity] = await Promise.all([db.getPlatformStats(), db.listPublishersWithUsage(), db.getAudit(10)]);
-  res.json({ metrics, recentPublishers: pubs.slice(0, 8).map((p) => publicPublisher(p)), activity });
+  res.json({ metrics, recentPublishers: pubs.slice(0, 8).map((p) => publicPublisher(p)), activity, storage: kv.mode() });
 }));
 
 /* ---------- publishers ---------- */
