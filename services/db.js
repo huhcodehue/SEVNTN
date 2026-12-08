@@ -295,7 +295,7 @@ async function deleteAnnouncement(id) {
 async function announcementsFor(user) {
   const [list, read] = await Promise.all([listAnnouncements(), kv.cmd('SMEMBERS', K.annRead(user.id))]);
   return list
-    .filter((a) => !read.includes(a.id) && (a.audience === 'all' || a.userIds.includes(user.id)))
+    .filter((a) => a.audience === 'all' || a.userIds.includes(user.id))
     .slice(0, 5);
 }
 const dismissAnnouncement = (userId, annId) => kv.cmd('SADD', K.annRead(userId), annId);
