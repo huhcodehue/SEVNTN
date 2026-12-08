@@ -58,7 +58,11 @@
   window.fetch = async function (input, init) {
     const res = await nativeFetch(input, init);
     const url = typeof input === 'string' ? input : (input && input.url) || '';
-    if (url.indexOf('/api/') !== -1) {
+    // Background calls (announcement refresh / dismiss) send X-Background: they must never end your session by themselves;
+    // the next real action or page check handles a genuinely expired session.
+    const h = init && init.headers;
+    const background = !!(h && (h.get ? h.get('X-Background') : h['X-Background']));
+    if (url.indexOf('/api/') !== -1 && !background) {
       if (res.status === 401) goLogin('expired');
       else if (res.status === 403) {
         res.clone().json().then((b) => { if (b && b.code === 'suspended') goLogin('suspended'); }).catch(() => {});

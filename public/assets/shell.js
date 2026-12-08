@@ -135,17 +135,24 @@
   let announceHost = null;
   let timers = [];
   const shown = new Map(); // announcement id -> signature, so unchanged ones are not redrawn every poll
+  const BG = { 'X-Background': '1' };
+  const DISMISS_KEY = 'bluebee_dismissed_announcements';
+  const dismissedHere = () => { try { return JSON.parse(localStorage.getItem(DISMISS_KEY) || '[]'); } catch { return []; } };
+  const rememberDismissed = (id) => { try { localStorage.setItem(DISMISS_KEY, JSON.stringify([...new Set([...dismissedHere(), id])].slice(-100))); } catch { /* ignore */ } };
 
   function announceContainer() {
     if (announceHost && document.body.contains(announceHost)) return announceHost;
-    const parent = document.querySelector('.main-column') || topOfMain() || document.body;
+    // Inside the page content (below the area reserved for the menu button), in normal flow: never over the header or the menu.
+    const parent = topOfMain() || document.querySelector('.main-column') || document.body;
     announceHost = el('div', 'announce-list announce-top');
     announceHost.id = 'bluebeeAnnouncements';
     parent.insertBefore(announceHost, parent.firstChild);
     return announceHost;
   }
 
-  function drawAnnouncements(list) {
+  function drawAnnouncements(all) {
+    const gone = dismissedHere();
+    const list = all.filter((a) => !gone.includes(a.id));
     const sig = list.map((a) => `${a.id}:${a.title}:${a.message}:${a.countdownEndsAt || ''}`).join('|');
     if (sig === shown.get('all')) return;
     shown.set('all', sig);
@@ -168,8 +175,8 @@
       x.setAttribute('aria-label', 'Dismiss announcement');
       x.addEventListener('click', () => {
         card.remove();
-        shown.delete('all');
-        fetch(`/api/announcements/${encodeURIComponent(a.id)}/dismiss`, { method: 'POST' }).catch(() => {});
+        rememberDismissed(a.id);   // hides it at once, even if the server call below fails
+        fetch(`/api/announcements/${encodeURIComponent(a.id)}/dismiss`, { method: 'POST', headers: BG }).catch(() => {});
       });
       card.append(body, x);
       host.appendChild(card);
@@ -178,7 +185,7 @@
 
   async function refreshAnnouncements() {
     try {
-      const res = await fetch('/api/announcements', { cache: 'no-store' });
+      const res = await fetch('/api/announcements', { cache: 'no-store', headers: BG });
       if (res.ok) drawAnnouncements((await res.json()).announcements || []);
     } catch { /* offline: keep what is shown */ }
   }

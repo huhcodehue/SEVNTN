@@ -13,7 +13,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const cell = (...nodes) => { const td = el('td'); nodes.forEach((n) => td.append(n)); return td; };
 
   try {
-    const { metrics, recentPublishers, activity } = await api('/api/admin/overview');
+    const { metrics, recentPublishers, activity, storage } = await api('/api/admin/overview');
+    const sub = document.querySelector('.page-head p');
+    if (sub) sub.textContent += ` Data storage: ${storage === 'upstash' ? 'Upstash Redis (connected)' : storage === 'file' ? 'file on this server' : 'MEMORY ONLY - not saved!'}.`;
 
     const cards = [
       ['Publishers', metrics.publishers, 'Workspaces'],

@@ -99,6 +99,7 @@ tr[hidden] { display: none; }
   th, td { padding: 12px 14px; }
 }
 
-.announce-top { position: sticky; top: 0; z-index: 40; margin: 0; padding: 12px 28px 0; background: var(--black); }
+
+/* Announcements sit in normal flow at the top of the page content, under the menu button, and scroll if they are long. */
+.announce-top { margin: 0 0 20px; max-height: 40vh; overflow-y: auto; }
 .announce-top:empty { display: none; }
-@media (max-width: 600px) { .announce-top { padding: 10px 14px 0; } }

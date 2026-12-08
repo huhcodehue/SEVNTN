@@ -40,21 +40,30 @@ document.addEventListener('DOMContentLoaded', () => {
     const st = el('td'); st.append(el('span', `pill ${p.status}`, p.status));
 
     // X Accounts page: Shown = they can see the menu item and set cookies (owners: manage accounts; editors: only their own).
+    // Rows are updated in place after a change (no full reload), so the list can never "disappear" mid-edit.
     const acc = el('td');
     if (p.role === 'viewer') {
       acc.append(el('small', null, 'n/a'));
     } else {
-      const on = p.canManageAccounts;
-      const sw = el('button', `text-button ${on ? '' : 'muted'}`, on ? 'Shown · Hide' : 'Hidden · Show');
+      const sw = el('button', 'text-button');
       sw.type = 'button';
-      sw.title = on ? 'They can set cookies themselves. Click to hide the page.' : 'You set their cookies. Click to let them.';
+      const paintSwitch = () => {
+        const on = p.canManageAccounts;
+        sw.textContent = on ? 'Shown · Hide' : 'Hidden · Show';
+        sw.className = `text-button ${on ? '' : 'muted'}`;
+        sw.title = on ? 'They can set cookies themselves. Click to hide the page.' : 'You set their cookies. Click to let them.';
+      };
+      paintSwitch();
       sw.addEventListener('click', async () => {
         sw.disabled = true;
+        const next = !p.canManageAccounts;
         try {
-          await apiJson(`/api/admin/editors/${encodeURIComponent(p.id)}`, 'PATCH', { canManageAccounts: !on });
-          showToast(on ? 'X Accounts page hidden' : 'X Accounts page shown');
-          load();
-        } catch (err) { sw.disabled = false; showToast(err.message, true); }
+          await apiJson(`/api/admin/editors/${encodeURIComponent(p.id)}`, 'PATCH', { canManageAccounts: next });
+          p.canManageAccounts = next;
+          paintSwitch();
+          showToast(next ? 'X Accounts page shown' : 'X Accounts page hidden');
+        } catch (err) { showToast(err.message, true); }
+        sw.disabled = false;
       });
       acc.append(sw);
     }
@@ -63,14 +72,26 @@ document.addEventListener('DOMContentLoaded', () => {
     const reset = el('button', 'text-button', 'Change password');
     reset.type = 'button';
     reset.addEventListener('click', () => resetPassword(p));
-    const toggle = el('button', `text-button ${p.status === 'active' ? 'danger' : ''}`, p.status === 'active' ? 'Disable' : 'Enable');
+    const pill = st.firstChild;
+    const toggle = el('button', 'text-button');
     toggle.type = 'button';
+    const paintStatus = () => {
+      toggle.textContent = p.status === 'active' ? 'Disable' : 'Enable';
+      toggle.className = `text-button ${p.status === 'active' ? 'danger' : ''}`;
+      pill.className = `pill ${p.status}`;
+      pill.textContent = p.status;
+      tr.dataset.search = [p.name, p.email, p.publisherName, p.role, p.status].join(' ').toLowerCase();
+    };
+    paintStatus();
     toggle.addEventListener('click', async () => {
       toggle.disabled = true;
+      const next = p.status === 'active' ? 'disabled' : 'active';
       try {
-        await apiJson(`/api/admin/editors/${encodeURIComponent(p.id)}`, 'PATCH', { status: p.status === 'active' ? 'disabled' : 'active' });
-        load();
-      } catch (err) { toggle.disabled = false; showToast(err.message, true); }
+        await apiJson(`/api/admin/editors/${encodeURIComponent(p.id)}`, 'PATCH', { status: next });
+        p.status = next;
+        paintStatus();
+      } catch (err) { showToast(err.message, true); }
+      toggle.disabled = false;
     });
     actions.append(reset, toggle);
     const act = el('td'); act.append(actions);

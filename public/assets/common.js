@@ -108,6 +108,8 @@
       if (statusEl) statusEl.textContent = `${shown} of ${rows.length} results`;
       if (emptyEl) emptyEl.hidden = shown > 0 || rows.length === 0;
     };
+    if (input._liveFilter) input.removeEventListener('input', input._liveFilter);   // reloads must not stack listeners
+    input._liveFilter = run;
     input.addEventListener('input', run);
     run();
   }
