@@ -174,9 +174,11 @@ async function loadContext(data) {
     // A super admin inside a workspace acts as its owner; outside any workspace they only see the platform pages.
     return { ctx: { user: superAdminUser(), isSuper: true, publisher, role: publisher ? 'owner' : 'super_admin', canManageAccounts: !!publisher } };
   }
-  const user = await db.getUser(data.u);
+  // A single missed read must not log someone out: look once more before deciding the user / workspace is gone.
+  const retry = async (get) => (await get()) || (await new Promise((r) => setTimeout(r, 250)), await get());
+  const user = await retry(() => db.getUser(data.u));
   if (!user || user.status !== 'active') return { reason: 'invalid' };
-  const publisher = await db.getPublisher(user.publisherId);
+  const publisher = await retry(() => db.getPublisher(user.publisherId));
   if (!publisher) return { reason: 'invalid' };
   if (publisher.status !== 'active') return { reason: 'suspended' };
   return { ctx: { user, isSuper: false, publisher, role: user.role, canManageAccounts: db.canManageAccountsOf(user) && ['owner', 'editor'].includes(user.role) } };

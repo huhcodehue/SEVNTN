@@ -5,9 +5,32 @@
 const fs = require('fs');
 const path = require('path');
 
-const url = () => (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
-const token = () => process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
-const enabled = () => !!(url() && token());
+// Finds the database credentials. Accepts the usual names AND prefixed ones (Vercel lets you pick a prefix such as
+// STORAGE_KV_REST_API_URL / STORAGE_REST_API_URL when you connect an Upstash store).
+let conf = null;
+function findConf() {
+  if (conf) return conf;
+  const e = process.env;
+  for (const [u, t] of [['KV_REST_API_URL', 'KV_REST_API_TOKEN'], ['UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN']]) {
+    if (e[u] && e[t]) return (conf = { url: e[u].replace(/\/+$/, ''), token: e[t] });
+  }
+  for (const k of Object.keys(e)) {
+    const m = k.match(/^(.*?)(KV_REST_API_URL|UPSTASH_REDIS_REST_URL|REST_API_URL)$/);
+    if (!m || !e[k]) continue;
+    const token = e[m[1] + m[2].replace('URL', 'TOKEN')];
+    if (token) return (conf = { url: e[k].replace(/\/+$/, ''), token });
+  }
+  return null;
+}
+const url = () => (findConf() || {}).url || '';
+const token = () => (findConf() || {}).token || '';
+const enabled = () => !!findConf();
+
+// On Vercel every function instance has its OWN memory. Falling back to memory there makes data (users, editors, sessions)
+// appear and vanish depending on which instance answers: random "invalid password" and "session ended". So refuse instead.
+const NO_DB_MESSAGE = 'The database is not connected. In Vercel, add the Upstash Redis integration to this project (Storage tab) for every environment you use (Production and Preview), then redeploy.';
+const mustUseDatabase = () => !!process.env.VERCEL && !enabled();
+const mode = () => (enabled() ? 'upstash' : (process.env.DATA_FILE ? 'file' : 'memory'));
 
 async function post(path, body) {
   const res = await fetch(url() + path, {
@@ -25,6 +48,7 @@ const str = (a) => (typeof a === 'number' ? a : String(a));
 
 async function cmd(...args) {
   args = args.map(str);
+  if (mustUseDatabase()) throw new Error(NO_DB_MESSAGE);
   if (!enabled()) return mem(args);
   const d = await post('', args);
   if (d && d.error) throw new Error(d.error);
@@ -34,6 +58,7 @@ async function cmd(...args) {
 async function pipeline(cmds) {
   if (!cmds.length) return [];
   cmds = cmds.map((c) => c.map(str));
+  if (mustUseDatabase()) throw new Error(NO_DB_MESSAGE);
   if (!enabled()) return cmds.map(mem);
   const d = await post('/pipeline', cmds);
   return d.map((x) => { if (x.error) throw new Error(x.error); return x.result; });
@@ -168,4 +193,4 @@ function memExec(args) {
   }
 }
 
-module.exports = { cmd, pipeline, enabled, flush: saveNow };
+module.exports = { cmd, pipeline, enabled, mode, mustUseDatabase, NO_DB_MESSAGE, flush: saveNow };
