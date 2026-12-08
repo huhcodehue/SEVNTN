@@ -152,7 +152,7 @@
 
   function drawAnnouncements(all) {
     const gone = dismissedHere();
-    const list = all.filter((a) => !gone.includes(a.id));
+    const list = all;
     const sig = list.map((a) => `${a.id}:${a.title}:${a.message}:${a.countdownEndsAt || ''}`).join('|');
     if (sig === shown.get('all')) return;
     shown.set('all', sig);
@@ -178,7 +178,7 @@
         rememberDismissed(a.id);   // hides it at once, even if the server call below fails
         fetch(`/api/announcements/${encodeURIComponent(a.id)}/dismiss`, { method: 'POST', headers: BG }).catch(() => {});
       });
-      card.append(body, x);
+      card.append(body);
       host.appendChild(card);
     });
   }
