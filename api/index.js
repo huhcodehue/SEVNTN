@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 
 const auth = require('../services/auth');
+const kv = require('../services/kv');
 const adminRoutes = require('../routes/admin');
 const workspaceRoutes = require('../routes/workspace');
 
@@ -11,6 +12,9 @@ app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 const router = express.Router();
 router.use(auth.sameOrigin);
+
+// Misconfigured Vercel project (no database): fail loudly instead of behaving randomly.
+router.use((req, res, next) => (kv.mustUseDatabase() ? res.status(503).json({ error: kv.NO_DB_MESSAGE, code: 'no_database' }) : next()));
 
 const homeFor = (user) => (user.role === 'super_admin' ? '/admin-dashboard.html' : user.role === 'viewer' ? '/dashboard.html' : '/');
 
