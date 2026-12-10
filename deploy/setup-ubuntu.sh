@@ -12,7 +12,7 @@ export DEBIAN_FRONTEND=noninteractive
 
 apt-get update
 apt-get -y upgrade
-apt-get install -y curl ca-certificates gnupg ufw ffmpeg fail2ban unattended-upgrades \
+apt-get install -y git curl ca-certificates gnupg ufw ffmpeg fail2ban unattended-upgrades \
   debian-keyring debian-archive-keyring apt-transport-https
 
 # Node.js 22
