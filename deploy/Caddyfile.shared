@@ -1,0 +1,17 @@
+# For a server that ALSO runs mailcow (or another web server). Caddy takes ports 80/443 and passes each website to its own app.
+# Mailcow must first be moved off ports 80/443 (see DEPLOY-VPS.md, "Sharing the server with mailcow").
+
+app.example.com {
+	encode zstd gzip
+	request_body {
+		max_size 600MB
+	}
+	reverse_proxy 127.0.0.1:3000 {
+		flush_interval -1
+	}
+}
+
+# mail.example.com {
+#     ... mailcow's web interface: copy the Caddy block from
+#     https://docs.mailcow.email/post_installation/reverse-proxy/r_p  (it proxies to mailcow's 127.0.0.1:8080 / :8443)
+# }
