@@ -73,7 +73,7 @@ router.post('/publishers', wrap(async (req, res) => {
 
 router.get('/publishers/:id', wrap(async (req, res) => {
   const p = await db.getPublisher(req.params.id);
-  if (!p) return res.status(404).json({ error: 'Publisher not found.' });
+  if (!p || p.type === 'subadmin') return res.status(404).json({ error: 'Publisher not found.' });
   const [usage, users] = await Promise.all([db.getPublisherUsage(p.id), db.listUsers({ publisherId: p.id })]);
   p.usage = usage;
   res.json({ publisher: publicPublisher(p, users.find((u) => u.role === 'owner')), defaults: db.defaultLimits() });
@@ -88,7 +88,7 @@ const limitValue = (v) => {
 
 router.patch('/publishers/:id', wrap(async (req, res) => {
   const p = await db.getPublisher(req.params.id);
-  if (!p) return res.status(404).json({ error: 'Publisher not found.' });
+  if (!p || p.type === 'subadmin') return res.status(404).json({ error: 'Publisher not found.' });
   const { name, status, limits } = req.body || {};
   const patch = {};
   if (name !== undefined) { if (!String(name).trim()) return res.status(400).json({ error: 'Enter the publisher name.' }); patch.name = String(name).trim().slice(0, 80); }
@@ -110,7 +110,7 @@ router.patch('/publishers/:id', wrap(async (req, res) => {
 // Step into a workspace. The session cookie is re-issued with the publisher id; every later request re-checks it.
 router.post('/publishers/:id/open', wrap(async (req, res) => {
   const p = await db.getPublisher(req.params.id);
-  if (!p) return res.status(404).json({ error: 'Publisher not found.' });
+  if (!p || p.type === 'subadmin') return res.status(404).json({ error: 'Publisher not found.' });
   const s = req.sessionData;
   auth.setSessionCookie(req, res, auth.issueToken(auth.SUPER_ID, { iat: s.iat, la: Date.now(), p: p.id }), s.iat);
   res.json({ success: true, redirect: '/dashboard.html' });
@@ -134,7 +134,7 @@ router.get('/editors', wrap(async (req, res) => {
 
 router.post('/editors/:id/password', wrap(async (req, res) => {
   const u = await db.getUser(req.params.id);
-  if (!u) return res.status(404).json({ error: 'User not found.' });
+  if (!u || u.role === 'subadmin') return res.status(404).json({ error: 'User not found.' });
   let password = String((req.body || {}).password || '');
   const generated = !password;
   if (generated) password = secure.generatePassword();
@@ -148,7 +148,7 @@ router.post('/editors/:id/password', wrap(async (req, res) => {
 // OFF means the cookies for their accounts must be set by the super admin (Open the workspace -> X Accounts).
 router.patch('/editors/:id', wrap(async (req, res) => {
   const u = await db.getUser(req.params.id);
-  if (!u) return res.status(404).json({ error: 'User not found.' });
+  if (!u || u.role === 'subadmin') return res.status(404).json({ error: 'User not found.' });
   const { status, canManageAccounts } = req.body || {};
   const patch = {};
   if (status !== undefined) {
@@ -166,6 +166,104 @@ router.patch('/editors/:id', wrap(async (req, res) => {
     await db.audit({ type: 'user.accounts_access', publisherId: u.publisherId, actor: 'Administrator', detail: `${u.name}: X Accounts page ${patch.canManageAccounts ? 'shown' : 'hidden'}` });
   }
   res.json({ success: true });
+}));
+
+/* ---------- SUBADMINS ("super publishers") ----------
+   Kept completely apart from publishers and editors: their own workspaces, user list, counters and audit trail.
+   A subadmin can post and add X accounts / cookies, but cannot see history, add team members or suspend accounts. Only you see everything. */
+const publicSubAccount = (a) => ({
+  id: a.id, label: a.label, username: a.username, adsAccountId: a.adsAccountId,
+  hasSession: !!a.cookieEnc, status: a.status, createdAt: a.createdAt, sessionUpdatedAt: a.sessionUpdatedAt
+});
+async function getSub(id) {
+  const p = await db.getPublisher(id);
+  return p && p.type === 'subadmin' ? p : null;
+}
+const subOwner = async (pubId) => (await db.listUsers({ publisherId: pubId })).find((u) => u.role === 'subadmin') || null;
+
+router.get('/subadmins', wrap(async (req, res) => {
+  const [subs, users, stats, activity] = await Promise.all([db.listSubadminsWithUsage(), db.listUsers({ sub: true }), db.getSubStats(), db.getAudit(10, true)]);
+  const byPub = new Map(users.map((u) => [u.publisherId, u]));
+  res.json({ subadmins: subs.map((p) => publicPublisher(p, byPub.get(p.id))), stats, activity, defaults: { xAccounts: db.effectiveLimits({ type: 'subadmin' }).xAccounts, monthlyPosts: db.effectiveLimits({ type: 'subadmin' }).monthlyPosts } });
+}));
+
+router.post('/subadmins', wrap(async (req, res) => {
+  const { name, email, password, accountLimit } = req.body || {};
+  if (!String(name || '').trim()) return res.status(400).json({ error: 'Enter the subadmin\'s name.' });
+  if (!secure.isEmail(String(email || '').trim())) return res.status(400).json({ error: 'Enter a valid email.' });
+  if (db.normEmail(email) === auth.getConfig().email) return res.status(409).json({ error: 'That email address is already in use.' });
+  const limit = limitValue(accountLimit);
+  if (!limit.ok) return res.status(400).json({ error: 'The account limit must be a whole number of 1 or more (or blank for the default).' });
+
+  let pw = String(password || '');
+  const generated = !pw;
+  if (generated) pw = secure.generatePassword();
+  else { const problem = secure.passwordProblem(pw); if (problem) return res.status(400).json({ error: problem }); }
+  if (await db.getUserByEmail(email)) return res.status(409).json({ error: 'That email address is already in use.' });
+
+  const workspace = await db.createPublisher({ name: String(name).trim(), type: 'subadmin' });
+  let user;
+  try {
+    user = await db.createUser({ email, name, role: 'subadmin', publisherId: workspace.id, passwordHash: await auth.hashPassword(pw), accountIds: [] });
+  } catch (err) {
+    await db.updatePublisher(workspace.id, { status: 'suspended' });
+    if (err.code === 'EMAIL_TAKEN') return res.status(409).json({ error: err.message });
+    throw err;
+  }
+  const made = limit.value ? await db.updatePublisher(workspace.id, { limits: { xAccounts: limit.value } }) : workspace;
+  await db.audit({ sub: true, type: 'subadmin.created', publisherId: workspace.id, publisherName: workspace.name, actor: 'Administrator', detail: user.email });
+  res.json({ success: true, subadmin: publicPublisher(made, user), temporaryPassword: generated ? pw : null });
+}));
+
+router.get('/subadmins/:id', wrap(async (req, res) => {
+  const p = await getSub(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Subadmin not found.' });
+  const [usage, accounts, user] = await Promise.all([db.getPublisherUsage(p.id), db.listAccounts(p.id), subOwner(p.id)]);
+  p.usage = usage;
+  res.json({ subadmin: publicPublisher(p, user), accounts: accounts.map(publicSubAccount), defaults: db.effectiveLimits({ type: 'subadmin' }) });
+}));
+
+// Their post activity: you can see it, they cannot.
+router.get('/subadmins/:id/posts', wrap(async (req, res) => {
+  const p = await getSub(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Subadmin not found.' });
+  const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+  res.json(await db.getPostPage(p.id, offset, limit));
+}));
+
+router.patch('/subadmins/:id', wrap(async (req, res) => {
+  const p = await getSub(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Subadmin not found.' });
+  const { name, status, limits } = req.body || {};
+  const patch = {};
+  if (name !== undefined) { if (!String(name).trim()) return res.status(400).json({ error: 'Enter a name.' }); patch.name = String(name).trim().slice(0, 80); }
+  if (status !== undefined) { if (!['active', 'suspended'].includes(status)) return res.status(400).json({ error: 'Invalid status.' }); patch.status = status; }
+  if (limits) {
+    patch.limits = {};
+    for (const k of ['xAccounts', 'monthlyPosts']) {
+      if (limits[k] === undefined) continue;
+      const r = limitValue(limits[k]);
+      if (!r.ok) return res.status(400).json({ error: 'Limits must be whole numbers of 1 or more (or blank for the default).' });
+      patch.limits[k] = r.value;
+    }
+  }
+  const next = await db.updatePublisher(p.id, patch);
+  await db.audit({ sub: true, type: 'subadmin.updated', publisherId: p.id, publisherName: next.name, actor: 'Administrator', detail: patch.status || 'settings changed' });
+  res.json({ success: true, subadmin: publicPublisher(next) });
+}));
+
+router.post('/subadmins/:id/password', wrap(async (req, res) => {
+  const p = await getSub(req.params.id);
+  const u = p && (await subOwner(p.id));
+  if (!u) return res.status(404).json({ error: 'Subadmin not found.' });
+  let pw = String((req.body || {}).password || '');
+  const generated = !pw;
+  if (generated) pw = secure.generatePassword();
+  else { const problem = secure.passwordProblem(pw); if (problem) return res.status(400).json({ error: problem }); }
+  await db.updateUser(u.id, { passwordHash: await auth.hashPassword(pw) });
+  await db.audit({ sub: true, type: 'subadmin.password_reset', publisherId: p.id, publisherName: p.name, actor: 'Administrator', detail: u.email });
+  res.json({ success: true, temporaryPassword: generated ? pw : null });
 }));
 
 /* ---------- announcements ---------- */
