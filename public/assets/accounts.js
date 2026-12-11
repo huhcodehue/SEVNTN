@@ -9,6 +9,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const usage = document.getElementById('usageLine');
   const addPanel = document.getElementById('addPanel');
   const layout = document.getElementById('accountsLayout');
+  let canToggleStatus = true;   // false for subadmins: they cannot suspend or re-enable X accounts
   let mode = 'full';   // 'session' = an editor allowed by the administrator to update the cookies of their own accounts only
 
   function updateSession(a) {
@@ -67,7 +68,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const del = el('button', 'text-button danger', 'Delete');
     del.type = 'button';
     del.addEventListener('click', () => confirmDelete(a));
-    actions.append(sess, toggle, del);
+    actions.append(...(canToggleStatus ? [sess, toggle, del] : [sess, del]));
     row.append(info, actions);
     return row;
   }
@@ -77,6 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const data = await api('/api/accounts');
       const { accounts, limit } = data;
       mode = data.mode || 'full';
+      canToggleStatus = data.canToggleStatus !== false;
       const full = mode === 'full';
       addPanel.hidden = !full;
       layout.style.gridTemplateColumns = full ? '' : '1fr';

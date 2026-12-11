@@ -31,8 +31,8 @@
   function allowed(s, need) {
     const inWs = !!s.publisher;
     if (need === 'super') return s.isSuper;
-    if (need === 'workspace') return inWs;
-    if (need === 'post') return inWs && ['owner', 'editor'].includes(s.role);
+    if (need === 'workspace') return inWs && s.role !== 'subadmin';   // dashboard + posts: never for subadmins
+    if (need === 'post') return inWs && ['owner', 'editor', 'subadmin'].includes(s.role);
     if (need === 'manage') return inWs && s.role === 'owner';
     if (need === 'accounts') return inWs && !!s.canManageAccounts;   // switched on per user by the super admin
     return true;
@@ -64,8 +64,12 @@
           ['Editors', '/admin-editors.html', '♙'],
           ['Announcements', '/admin-announcements.html', '◉']
         ]));
+        // Subadmins ("super publishers") have their own section, apart from publishers and editors.
+        nav.appendChild(navSection('Subadmins', [['Subadmins', '/admin-subadmins.html', '★']]));
       }
-      if (s.publisher) {
+      if (s.publisher && s.role === 'subadmin') {
+        nav.appendChild(navSection('Subadmin', [['Composer', '/', '＋'], ['X Accounts', '/accounts.html', '𝕏']]));
+      } else if (s.publisher) {
         const items = [['Dashboard', '/dashboard.html', '⌂']];
         if (['owner', 'editor'].includes(s.role)) items.push(['Composer', '/', '＋']);
         items.push(['Posts', '/posts.html', '≡']);
@@ -81,7 +85,7 @@
       box.appendChild(el('div', 'user-avatar', (s.user.name || '?').trim().charAt(0).toUpperCase()));
       const who = el('div');
       who.appendChild(el('strong', null, s.user.name));
-      const roleText = s.isSuper ? 'Platform administrator' : ({ owner: 'Owner', editor: 'Editor', viewer: 'Viewer' }[s.role] || s.role);
+      const roleText = s.isSuper ? 'Platform administrator' : ({ owner: 'Owner', editor: 'Editor', viewer: 'Viewer', subadmin: 'Subadmin' }[s.role] || s.role);
       who.appendChild(el('small', null, roleText));
       box.appendChild(who);
       const out = el('a', null, '↗');
@@ -151,8 +155,7 @@
   }
 
   function drawAnnouncements(all) {
-    const gone = dismissedHere();
-    const list = all;
+    const list = all;   // permanent: nothing is hidden by a past dismissal
     const sig = list.map((a) => `${a.id}:${a.title}:${a.message}:${a.countdownEndsAt || ''}`).join('|');
     if (sig === shown.get('all')) return;
     shown.set('all', sig);
@@ -170,15 +173,7 @@
         body.appendChild(t);
         timers.push(setInterval(() => { t.textContent = countdownText(a.countdownEndsAt); }, 1000));
       }
-      const x = el('button', 'announce-x', '×');
-      x.type = 'button';
-      x.setAttribute('aria-label', 'Dismiss announcement');
-      x.addEventListener('click', () => {
-        card.remove();
-        rememberDismissed(a.id);   // hides it at once, even if the server call below fails
-        fetch(`/api/announcements/${encodeURIComponent(a.id)}/dismiss`, { method: 'POST', headers: BG }).catch(() => {});
-      });
-      card.append(body);
+      card.append(body);   // no dismiss button: an announcement stays until the admin deletes it
       host.appendChild(card);
     });
   }

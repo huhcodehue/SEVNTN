@@ -190,16 +190,35 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    accounts.forEach((a) => {
-      const o = document.createElement('option');
-      o.value = a.id;
-      o.textContent = `${a.label} · ${a.adsAccountId}${a.hasSession ? '' : ' (no posting session)'}`;
-      accountSelect.appendChild(o);
-    });
     let last = '';
     try { last = localStorage.getItem('bluebee_last_account') || ''; } catch { /* ignore */ }
     currentAccountId = accounts.some((a) => a.id === last) ? last : accounts[0].id;
-    accountSelect.value = currentAccountId;
+
+    // With many accounts (subadmins can have hundreds) a search box narrows the dropdown. The selected account always stays listed.
+    const fillOptions = (query) => {
+      const q = (query || '').trim().toLowerCase();
+      accountSelect.replaceChildren();
+      accounts
+        .filter((a) => !q || a.id === currentAccountId || `${a.label} ${a.username || ''} ${a.adsAccountId}`.toLowerCase().includes(q))
+        .forEach((a) => {
+          const o = document.createElement('option');
+          o.value = a.id;
+          o.textContent = `${a.label} · ${a.adsAccountId}${a.hasSession ? '' : ' (no posting session)'}`;
+          accountSelect.appendChild(o);
+        });
+      accountSelect.value = currentAccountId;
+    };
+    fillOptions('');
+    if (accounts.length > 12 && !document.getElementById('accountSearch')) {
+      const box = document.createElement('input');
+      box.type = 'search';
+      box.id = 'accountSearch';
+      box.placeholder = `Search your ${accounts.length} X accounts`;
+      box.autocomplete = 'off';
+      box.style.marginBottom = '10px';
+      box.addEventListener('input', () => fillOptions(box.value));
+      accountSelect.closest('label').before(box);
+    }
     await loadMedia();
   }
 

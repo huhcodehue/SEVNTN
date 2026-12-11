@@ -18,7 +18,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function load() {
     try {
       const { announcements, recipients } = await api('/api/admin/announcements');
-      document.getElementById('allCount').textContent = `All ${recipients.length} active member${recipients.length === 1 ? '' : 's'}.`;
+      document.getElementById('allCount').textContent = `All ${recipients.length} active member${recipients.length === 1 ? '' : 's'}, plus all subadmins.`;
 
       recipientList.replaceChildren(...recipients.map((r) => {
         const label = el('label');
@@ -35,7 +35,7 @@ document.addEventListener('DOMContentLoaded', () => {
       list.replaceChildren(...announcements.map((a) => {
         const row = el('article');
         const body = el('div');
-        body.append(el('strong', null, a.title), el('small', null, `${a.audience === 'all' ? 'Everyone' : `${a.userIds.length} selected`}${a.countdownEndsAt ? ' · countdown' : ''}`));
+        body.append(el('strong', null, a.title), el('small', null, `${a.audience === 'all' ? 'Everyone' : a.audience === 'subadmins' ? 'Subadmins only' : `${a.userIds.length} selected`}${a.countdownEndsAt ? ' · countdown' : ''}`));
         const del = el('button', 'text-button danger', 'Delete');
         del.type = 'button';
         del.addEventListener('click', async () => {
