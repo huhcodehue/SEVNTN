@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Subadmins · Bluebee</title>
+  <style>html.auth-pending body{visibility:hidden}</style>
+  <script src="/assets/auth-guard.js"></script>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/admin.css">
+</head>
+<body class="dashboard-body">
+  <div class="app-frame">
+    <!-- Sidebar: the menu and user box are filled in by shell.js for your role -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <a href="/"><span><strong>Bluebee</strong></span></a>
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">×</button>
+      </div>
+      <nav class="sidebar-nav"></nav>
+      <div class="sidebar-user"></div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <div class="main-column">
+      <button type="button" class="menu-toggle floating-menu" id="menuToggle" aria-label="Open navigation">☰</button>
+      <main class="content-shell">
+        <section class="page-head">
+          <div>
+            <h1>Subadmins</h1>
+            <p>Super publishers: they can add many X accounts, set cookies and post, but cannot see post history, add team members or suspend accounts. You see everything.</p>
+          </div>
+        </section>
+        <section class="metric-grid" id="subMetrics"></section>
+        <div class="split-layout">
+          <section class="panel form-card">
+            <div class="section-head"><div><span class="eyebrow">New subadmin</span><h2>Add subadmin</h2></div></div>
+            <form class="stack" id="subForm">
+              <label>Name<input name="name" required maxlength="80" placeholder="Subadmin or company name"></label>
+              <label>Email<input type="email" name="email" required placeholder="subadmin@example.com"></label>
+              <label>Password <span class="optional">optional</span>
+                <input type="password" name="password" minlength="10" autocomplete="new-password" placeholder="Leave blank to generate one">
+              </label>
+              <label>X account limit <span class="optional">optional</span>
+                <input type="number" name="accountLimit" min="1" id="subLimitInput">
+                <small id="subLimitHint">Blank uses the default. You can raise it later for as many accounts as you want.</small>
+              </label>
+              <button class="button" type="submit" id="subSubmit">Create subadmin</button>
+            </form>
+          </section>
+          <section class="panel table-wrap">
+            <div class="section-head padded"><div><span class="eyebrow">All subadmins</span><h2 id="subCount">Subadmins</h2></div></div>
+            <div class="list-search">
+              <label for="subSearch">Search subadmins</label>
+              <input type="search" id="subSearch" placeholder="Name, email, or status" autocomplete="off">
+              <p class="list-search-status" id="subStatus" role="status" aria-live="polite"></p>
+              <p class="list-search-empty" id="subEmpty" hidden>No matches found. Try a different search.</p>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead><tr><th>Subadmin</th><th>X accounts</th><th>Posts</th><th>Status</th><th></th></tr></thead>
+                <tbody id="subRows"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+        <section class="panel" style="margin-top:20px">
+          <div class="section-head"><div><span class="eyebrow">Audit trail</span><h2>Recent subadmin activity</h2></div></div>
+          <div class="audit-list" id="subAudit"></div>
+          <div class="empty-state" id="subAuditEmpty" hidden>Nothing yet.</div>
+        </section>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      </main>
+    </div>
+  </div>
+
+  <script src="/assets/common.js"></script>
+  <script src="/assets/shell.js"></script>
+  <script src="/assets/admin-subadmins.js"></script>
+</body>
+</html>
