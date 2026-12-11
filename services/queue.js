@@ -45,5 +45,15 @@ function defaultLimit() {
   return Math.min(12, Math.max(1, os.cpus().length - 2));
 }
 
-const conversions = new Queue(defaultLimit());
-module.exports = { Queue, conversions, defaultLimit };
+// Two lanes so one party can never starve the other: subadmins (who may upload in big batches) get their own share of the
+// conversion slots, regular publishers and editors keep the rest. Total = MAX_CONCURRENT_CONVERSIONS (default as above);
+// the subadmin share = MAX_SUBADMIN_CONVERSIONS (default: one third of the total, at least 1).
+const total = defaultLimit();
+const subShare = (() => {
+  const env = parseInt(process.env.MAX_SUBADMIN_CONVERSIONS, 10);
+  const n = Number.isFinite(env) && env > 0 ? env : Math.max(1, Math.floor(total / 3));
+  return Math.min(n, Math.max(1, total - 1));
+})();
+const conversions = new Queue(Math.max(1, total - subShare));   // regular publishers + editors
+const subConversions = new Queue(subShare);                     // subadmins
+module.exports = { Queue, conversions, subConversions, defaultLimit };
