@@ -10,7 +10,7 @@ const express = require('express');
 const api = require('./api/index.js');
 const kv = require('./services/kv');
 const { TMP_DIR } = require('./services/videoProcessor');
-const { conversions } = require('./services/queue');
+const { conversions, subConversions } = require('./services/queue');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';          // Caddy talks to us on localhost; never expose this port directly
@@ -19,7 +19,7 @@ const COOKIE_NAME = 'bluebee_session';
 
 const PROTECTED_PAGES = new Set([
   '/', '/index.html', '/dashboard.html', '/posts.html', '/accounts.html', '/team.html',
-  '/admin-dashboard.html', '/admin-publishers.html', '/admin-publisher-edit.html', '/admin-editors.html', '/admin-announcements.html'
+  '/admin-dashboard.html', '/admin-subadmins.html', '/admin-subadmin-detail.html', '/admin-publishers.html', '/admin-publisher-edit.html', '/admin-editors.html', '/admin-announcements.html'
 ]);
 const hasSessionCookie = (req) => String(req.headers.cookie || '').split(';').some((c) => c.trim().startsWith(`${COOKIE_NAME}=`));
 
@@ -55,7 +55,7 @@ app.use(express.static(PUBLIC_DIR, {
 app.use(api);
 
 const server = app.listen(PORT, HOST, () => {
-  console.log(`[Bluebee] Listening on http://${HOST}:${PORT}  (max ${conversions.limit} conversions at once, temp files in ${TMP_DIR})`);
+  console.log(`[Bluebee] Listening on http://${HOST}:${PORT}  (conversion slots: ${conversions.limit} regular + ${subConversions.limit} subadmin, temp files in ${TMP_DIR})`);
 });
 // Uploads and conversions can take minutes: don't let Node cut long requests off.
 server.requestTimeout = 0;
