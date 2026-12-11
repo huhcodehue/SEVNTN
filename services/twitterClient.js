@@ -276,7 +276,7 @@ class TwitterClient {
     try {
       return await this._adsRequest(
         'POST',
-        `/accounts/${this.adsAccountId}/media_library?media_key=13_${mediaId}&media_category=AMPLIFY_VIDEO&name=${encodeURIComponent(String(title || `video-${mediaId}`).slice(0, 100))}`,
+        `/accounts/${this.adsAccountId}/media_library?media_key=13_${mediaId}&name=${encodeURIComponent(String(title || `video-${mediaId}`).slice(0, 100))}`,
         undefined,
         'Adding video to the Ads Media Library'
       );
