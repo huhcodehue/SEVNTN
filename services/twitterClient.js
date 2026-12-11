@@ -164,6 +164,14 @@ class TwitterClient {
 
   /** One Ads-site call using the web session. JSON body for POST. */
   async _adsCall(method, url, body, label) {
+    {
+      const h = this._adsHeaders(body !== undefined);
+      const mask = (s) => `${String(s).slice(0, 6)}…${String(s).slice(-4)} (len ${String(s).length})`;
+      console.log('[AdsDebug]', method, url);
+      console.log('[AdsDebug] bearer      :', mask(h.Authorization.replace(/^Bearer\s+/, '')));
+      console.log('[AdsDebug] x-csrf-token:', mask(h['x-csrf-token']));
+      console.log('[AdsDebug] cookie      :', h.Cookie.split(';').map((c) => c.trim()).filter(Boolean).map((c) => { const [k, ...v] = c.split('='); return `${k}=${mask(v.join('='))}`; }).join(' | '));
+    }
     try {
       const res = await axios.request({
         method,
