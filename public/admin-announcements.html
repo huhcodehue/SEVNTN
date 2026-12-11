@@ -49,7 +49,8 @@
               <fieldset class="account-access">
                 <legend>Audience</legend>
                 <div class="radio-options check-list">
-                  <label><input type="radio" name="audience" value="all" checked><span><strong>Everyone</strong><small id="allCount">All active members.</small></span></label>
+                  <label><input type="radio" name="audience" value="all" checked><span><strong>Everyone</strong><small id="allCount">All active members, subadmins included.</small></span></label>
+                  <label><input type="radio" name="audience" value="subadmins"><span><strong>Subadmins only</strong><small>Only your subadmins (super publishers).</small></span></label>
                   <label><input type="radio" name="audience" value="selected"><span><strong>Selected people</strong><small>Choose individual recipients.</small></span></label>
                 </div>
                 <div class="recipient-list check-list" id="recipientList" hidden style="margin-top:12px"></div>
