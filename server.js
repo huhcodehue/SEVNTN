@@ -12,7 +12,7 @@ const kv = require('./services/kv');
 const { TMP_DIR } = require('./services/videoProcessor');
 const { conversions, subConversions } = require('./services/queue');
 
-const PORT = Number(process.env.PORT) || 3001;
+const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';          // Caddy talks to us on localhost; never expose this port directly
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const COOKIE_NAME = 'bluebee_session';
