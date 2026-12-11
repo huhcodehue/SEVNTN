@@ -371,19 +371,38 @@ class TwitterClient {
 
     let res;
     try {
+      // In X Ads API v11, the Tweets collection is at POST /11/tweets?account_id={id}
       res = await this._adsRequest(
         'POST',
-        `/accounts/${this.adsAccountId}/tweets`,
+        `/tweets?account_id=${encodeURIComponent(this.adsAccountId)}`,
         tweetBody,
         'Publishing Tweet via Ads API'
       );
     } catch (err) {
-      const rawErr = xErrorText(err);
-      console.error(`[Publish] Ads API tweet creation failed: ${rawErr}`);
-      const cleanMsg = cleanXMessage(rawErr);
-      const e = new Error(cleanMsg || 'Ads API tweet creation failed.');
-      e.cardUri = card.card_uri;
-      throw e;
+      // If /tweets?account_id=... returns 404 on this version, fallback to /accounts/:id/tweet
+      if (/not be found|404/i.test(err.message)) {
+        console.log('[Publish] Retrying with /accounts/:id/tweet fallback...');
+        try {
+          res = await this._adsRequest(
+            'POST',
+            `/accounts/${this.adsAccountId}/tweet`,
+            tweetBody,
+            'Publishing Tweet via Ads API (fallback)'
+          );
+        } catch (innerErr) {
+          const rawErr = xErrorText(innerErr);
+          console.error(`[Publish] Ads API tweet fallback failed: ${rawErr}`);
+          const e = new Error(cleanXMessage(rawErr) || 'Ads API tweet creation failed.');
+          e.cardUri = card.card_uri;
+          throw e;
+        }
+      } else {
+        const rawErr = xErrorText(err);
+        console.error(`[Publish] Ads API tweet creation failed: ${rawErr}`);
+        const e = new Error(cleanXMessage(rawErr) || 'Ads API tweet creation failed.');
+        e.cardUri = card.card_uri;
+        throw e;
+      }
     }
 
     const tweetData = res?.data || res;
