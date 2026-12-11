@@ -2,6 +2,34 @@ document.addEventListener('DOMContentLoaded', () => {
   const { api, apiJson, el, initShell, showToast, openModal } = window.Bluebee;
   initShell();
 
+  // The three X cookies are typed into separate fields; the server still receives them as one combined string.
+  // Tolerates a pasted "auth_token=abc;" or "abc" with quotes.
+  const clean = (v, name) => String(v || '').trim().replace(new RegExp(`^${name}\\s*=\\s*`, 'i'), '').replace(/^["']|["']$/g, '').replace(/;\s*$/, '').trim();
+  function buildCookie(authToken, ct0, twid) {
+    const a = clean(authToken, 'auth_token');
+    const c = clean(ct0, 'ct0');
+    const t = clean(twid, 'twid');
+    if (!a || !c) return '';
+    return `auth_token=${a}; ct0=${c}${t ? `; twid=${t}` : ''}`;
+  }
+  // Three labelled inputs for the "Update session" dialog. read() gives the combined cookie string.
+  function cookieInputs() {
+    const make = (text, hint) => {
+      const input = el('input');
+      input.type = 'password';
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      const label = el('label', null, text);
+      if (hint) label.append(' ', el('span', 'optional', hint));
+      label.appendChild(input);
+      return { input, label };
+    };
+    const a = make('auth_token');
+    const c = make('ct0');
+    const t = make('twid', 'recommended for 2FA accounts');
+    return { nodes: [a.label, c.label, t.label], read: () => buildCookie(a.input.value, c.input.value, t.input.value) };
+  }
+
   const form = document.getElementById('accountForm');
   const submit = document.getElementById('accountSubmit');
   const list = document.getElementById('accountList');
@@ -13,19 +41,17 @@ document.addEventListener('DOMContentLoaded', () => {
   let mode = 'full';   // 'session' = an editor allowed by the administrator to update the cookies of their own accounts only
 
   function updateSession(a) {
-    const input = el('input');
-    input.type = 'password';
-    input.placeholder = 'auth_token=…; ct0=…; twid=…; kdt=…';
-    input.autocomplete = 'new-password';
-    const label = el('label', null, 'X cookies');
-    label.appendChild(input);
-    openModal(`Update session for ${a.label}`, [el('p', null, 'Paste the auth_token and ct0 cookies from x.com while signed in as this account. They replace the saved session.'), label], [
+    const fields = cookieInputs();
+    const intro = el('p', null, 'Paste the cookies from x.com while signed in as this account. They replace the saved session.');
+    openModal(`Update session for ${a.label}`, [intro, ...fields.nodes], [
       { label: 'Cancel', onClick: (close) => close() },
       {
         label: 'Save session', kind: 'primary',
         onClick: async (close, btn) => {
+          const cookie = fields.read();
+          if (!cookie) return showToast('Enter the auth_token and ct0 cookies.', true);
           btn.disabled = true;
-          try { await apiJson(`/api/accounts/${encodeURIComponent(a.id)}`, 'PATCH', { cookie: input.value }); close(); showToast('Session saved'); load(); }
+          try { await apiJson(`/api/accounts/${encodeURIComponent(a.id)}`, 'PATCH', { cookie }); close(); showToast('Session saved'); load(); }
           catch (err) { btn.disabled = false; showToast(err.message, true); }
         }
       }
@@ -92,10 +118,12 @@ document.addEventListener('DOMContentLoaded', () => {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = new FormData(form);
+    const cookie = buildCookie(f.get('authToken'), f.get('ct0'), f.get('twid'));
+    if (!cookie) return showToast('Enter the auth_token and ct0 cookies.', true);
     submit.disabled = true;
     try {
       await apiJson('/api/accounts', 'POST', {
-        label: f.get('label'), username: f.get('username'), adsAccountId: f.get('adsAccountId'), cookie: f.get('cookie')
+        label: f.get('label'), username: f.get('username'), adsAccountId: f.get('adsAccountId'), cookie
       });
       form.reset();
       showToast('X account saved');
