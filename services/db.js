@@ -11,6 +11,10 @@ const K = {
   user: (id) => `bb:user:${id}`,
   email: (e) => `bb:email:${e}`,
   usersAll: 'bb:users',
+  usersSub: 'bb:users:sub',        // subadmin users live apart from regular members
+  subs: 'bb:subs',                 // subadmin ("super publisher") workspaces live apart from regular publishers
+  acctsSub: 'bb:accts:sub',
+  auditSub: 'bb:audit:sub',
   usersByPub: (p) => `bb:users:pub:${p}`,
   pub: (id) => `bb:pub:${id}`,
   slug: (s) => `bb:slug:${s}`,
@@ -47,8 +51,14 @@ const defaultLimits = () => ({
   xAccounts: intEnv('DEFAULT_X_ACCOUNTS', 2),
   teamMembers: intEnv('DEFAULT_TEAM_MEMBERS', 10)
 });
+// Subadmin workspaces: lots of X accounts, practically unlimited posting, no team. All adjustable per subadmin by the super admin.
+const subLimits = () => ({
+  monthlyPosts: intEnv('DEFAULT_SUB_MONTHLY_POSTS', 100000),
+  xAccounts: intEnv('DEFAULT_SUB_X_ACCOUNTS', 100),
+  teamMembers: 1
+});
 function effectiveLimits(pub) {
-  const d = defaultLimits();
+  const d = pub && pub.type === 'subadmin' ? subLimits() : defaultLimits();
   const o = (pub && pub.limits) || {};
   return { monthlyPosts: o.monthlyPosts || d.monthlyPosts, xAccounts: o.xAccounts || d.xAccounts, teamMembers: o.teamMembers || d.teamMembers };
 }
@@ -76,7 +86,7 @@ async function createUser({ email, name, role, publisherId, passwordHash, accoun
     // Set by the SUPER ADMIN (Editors page). Owners default to ON, everyone else OFF.
     canManageAccounts: typeof canManageAccounts === 'boolean' ? canManageAccounts : role === 'owner'
   };
-  const cmds = [['SET', K.user(id), JSON.stringify(rec)], ['SADD', K.usersAll, id]];
+  const cmds = [['SET', K.user(id), JSON.stringify(rec)], ['SADD', role === 'subadmin' ? K.usersSub : K.usersAll, id]];
   if (rec.publisherId) cmds.push(['SADD', K.usersByPub(rec.publisherId), id]);
   await kv.pipeline(cmds);
   return rec;
@@ -96,18 +106,18 @@ async function updateUser(id, patch) {
 async function deleteUser(id) {
   const u = await getUser(id);
   if (!u) return false;
-  const cmds = [['DEL', K.user(id)], ['DEL', K.email(u.email)], ['SREM', K.usersAll, id], ['DEL', K.annRead(id)]];
+  const cmds = [['DEL', K.user(id)], ['DEL', K.email(u.email)], ['SREM', K.usersAll, id], ['SREM', K.usersSub, id], ['DEL', K.annRead(id)]];
   if (u.publisherId) cmds.push(['SREM', K.usersByPub(u.publisherId), id]);
   await kv.pipeline(cmds);
   return true;
 }
-async function listUsers({ publisherId } = {}) {
-  const ids = await kv.cmd('SMEMBERS', publisherId ? K.usersByPub(publisherId) : K.usersAll);
+async function listUsers({ publisherId, sub } = {}) {
+  const ids = await kv.cmd('SMEMBERS', publisherId ? K.usersByPub(publisherId) : sub ? K.usersSub : K.usersAll);
   return mgetJson(ids.map(K.user));
 }
 
 /* ================= publishers ================= */
-async function createPublisher({ name }) {
+async function createPublisher({ name, type }) {
   const id = genId('p');
   const base = slugify(name) || 'publisher';
   let slug = base;
@@ -117,8 +127,8 @@ async function createPublisher({ name }) {
     if (!reserved) slug = `${base}-${crypto.randomBytes(2).toString('hex')}`;
   }
   if (!reserved) throw new Error('Could not create a unique workspace name. Try another name.');
-  const rec = { id, name: clip(name, 80), slug, status: 'active', limits: { monthlyPosts: null, xAccounts: null, teamMembers: null }, createdAt: iso() };
-  await kv.pipeline([['SET', K.pub(id), JSON.stringify(rec)], ['SADD', K.pubs, id]]);
+  const rec = { id, name: clip(name, 80), slug, type: type === 'subadmin' ? 'subadmin' : 'publisher', status: 'active', limits: { monthlyPosts: null, xAccounts: null, teamMembers: null }, createdAt: iso() };
+  await kv.pipeline([['SET', K.pub(id), JSON.stringify(rec)], ['SADD', type === 'subadmin' ? K.subs : K.pubs, id]]);
   return rec;
 }
 const getPublisher = async (id) => (id ? parse(await kv.cmd('GET', K.pub(id))) : null);
@@ -129,19 +139,21 @@ async function updatePublisher(id, patch) {
   await kv.cmd('SET', K.pub(id), JSON.stringify(next));
   return next;
 }
-async function listPublishers() {
-  const ids = await kv.cmd('SMEMBERS', K.pubs);
+async function listPublishers(setKey = K.pubs) {
+  const ids = await kv.cmd('SMEMBERS', setKey);
   const list = await mgetJson(ids.map(K.pub));
   return list.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 }
 // Publishers plus { team, accounts, posts } counts, fetched in one round trip.
-async function listPublishersWithUsage() {
-  const list = await listPublishers();
+async function listPublishersWithUsage(setKey = K.pubs) {
+  const list = await listPublishers(setKey);
   const cmds = [];
   list.forEach((p) => cmds.push(['SCARD', K.usersByPub(p.id)], ['SCARD', K.acctsByPub(p.id)], ['GET', K.cnt(`pub:${p.id}:total`)]));
   const r = await kv.pipeline(cmds);
   return list.map((p, i) => ({ ...p, usage: { team: Number(r[i * 3]) || 0, accounts: Number(r[i * 3 + 1]) || 0, posts: Number(r[i * 3 + 2]) || 0 } }));
 }
+const listSubadmins = () => listPublishers(K.subs);
+const listSubadminsWithUsage = () => listPublishersWithUsage(K.subs);
 async function getPublisherUsage(id) {
   const m = monthKey();
   const [team, accounts, total, month] = await kv.pipeline([
@@ -151,13 +163,13 @@ async function getPublisherUsage(id) {
 }
 
 /* ================= X accounts ================= */
-async function createAccount({ publisherId, label, username, adsAccountId, cookieEnc }) {
+async function createAccount({ publisherId, label, username, adsAccountId, cookieEnc, sub }) {
   const rec = {
     id: genId('a'), publisherId, label: clip(label, 60), username: clip(username, 40).replace(/^@/, ''),
     adsAccountId: clip(adsAccountId, 24), cookieEnc: cookieEnc || null, status: 'active',
     createdAt: iso(), sessionUpdatedAt: cookieEnc ? iso() : null
   };
-  await kv.pipeline([['SET', K.acct(rec.id), JSON.stringify(rec)], ['SADD', K.acctsAll, rec.id], ['SADD', K.acctsByPub(publisherId), rec.id]]);
+  await kv.pipeline([['SET', K.acct(rec.id), JSON.stringify(rec)], ['SADD', sub ? K.acctsSub : K.acctsAll, rec.id], ['SADD', K.acctsByPub(publisherId), rec.id]]);
   return rec;
 }
 const getAccount = async (id) => (id ? parse(await kv.cmd('GET', K.acct(id))) : null);
@@ -171,7 +183,7 @@ async function updateAccount(id, patch) {
 async function deleteAccount(id) {
   const a = await getAccount(id);
   if (!a) return false;
-  await kv.pipeline([['DEL', K.acct(id)], ['DEL', K.media(id)], ['SREM', K.acctsAll, id], ['SREM', K.acctsByPub(a.publisherId), id]]);
+  await kv.pipeline([['DEL', K.acct(id)], ['DEL', K.media(id)], ['SREM', K.acctsAll, id], ['SREM', K.acctsSub, id], ['SREM', K.acctsByPub(a.publisherId), id]]);
   return true;
 }
 async function listAccounts(publisherId) {
@@ -191,21 +203,23 @@ async function listMedia(accountId) {
 
 /* ================= post history (per publisher) ================= */
 const POSTS_MAX = 1000;
-async function addPost(publisherId, entry) {
+const SUB_POSTS_MAX = 5000;   // subadmin workspaces post a lot; the super admin reviews them, so keep more
+async function addPost(publisherId, entry, { sub = false } = {}) {
   const post = { id: genId('post'), createdAt: iso(), ...entry };
   const published = post.status === 'published';
   const day = dayKey();
   const month = monthKey();
+  const dayPrefix = sub ? 'sday' : 'day';   // subadmin traffic is counted apart, so it never skews the regular platform numbers
   const cmds = [
     ['LPUSH', K.posts(publisherId), JSON.stringify(post)],
-    ['LTRIM', K.posts(publisherId), 0, POSTS_MAX - 1],
+    ['LTRIM', K.posts(publisherId), 0, (sub ? SUB_POSTS_MAX : POSTS_MAX) - 1],
     ['INCR', K.cnt(`pub:${publisherId}:total`)],
-    ['INCR', K.cnt(`day:${day}:attempts`)], ['EXPIRE', K.cnt(`day:${day}:attempts`), 864000]
+    ['INCR', K.cnt(`${dayPrefix}:${day}:attempts`)], ['EXPIRE', K.cnt(`${dayPrefix}:${day}:attempts`), 864000]
   ];
   if (published) {
     cmds.push(['INCR', K.cnt(`pub:${publisherId}:m:${month}`)], ['EXPIRE', K.cnt(`pub:${publisherId}:m:${month}`), 6048000]);
   } else {
-    cmds.push(['INCR', K.cnt(`day:${day}:failed`)], ['EXPIRE', K.cnt(`day:${day}:failed`), 864000]);
+    cmds.push(['INCR', K.cnt(`${dayPrefix}:${day}:failed`)], ['EXPIRE', K.cnt(`${dayPrefix}:${day}:failed`), 864000]);
   }
   await kv.pipeline(cmds);
   return post;
@@ -245,6 +259,11 @@ async function clearPostHistory(publisherId) {
   await kv.cmd('DEL', K.posts(publisherId));
   return n;
 }
+// A page of history (newest first) for the super admin's subadmin view.
+async function getPostPage(publisherId, offset = 0, limit = 50) {
+  const [items, total] = await kv.pipeline([['LRANGE', K.posts(publisherId), offset, offset + limit - 1], ['LLEN', K.posts(publisherId)]]);
+  return { posts: (items || []).map(parse).filter(Boolean), total: Number(total) || 0 };
+}
 // Deliberately NOT reduced when history is deleted, so deleting history can't be used to dodge the monthly limit.
 async function getMonthlyPostCount(publisherId) {
   return Number(await kv.cmd('GET', K.cnt(`pub:${publisherId}:m:${monthKey()}`))) || 0;
@@ -266,20 +285,32 @@ async function getPlatformStats() {
     failures7d: (r[4] || []).reduce((s, v) => s + (Number(v) || 0), 0)
   };
 }
+async function getSubStats() {
+  const days = [0, 1, 2, 3, 4, 5, 6].map(dayKey);
+  const r = await kv.pipeline([
+    ['SCARD', K.subs], ['SCARD', K.acctsSub], ['GET', K.cnt(`sday:${dayKey()}:attempts`)],
+    ['MGET', ...days.map((d) => K.cnt(`sday:${d}:failed`))]
+  ]);
+  return {
+    subadmins: Number(r[0]) || 0, xAccounts: Number(r[1]) || 0, postsToday: Number(r[2]) || 0,
+    failures7d: (r[3] || []).reduce((n, v) => n + (Number(v) || 0), 0)
+  };
+}
 async function audit(entry) {
+  const key = entry && entry.sub ? K.auditSub : K.audit;   // subadmin events have their own trail
   try {
-    await kv.pipeline([['LPUSH', K.audit, JSON.stringify({ at: iso(), ...entry })], ['LTRIM', K.audit, 0, 299]]);
+    await kv.pipeline([['LPUSH', key, JSON.stringify({ at: iso(), ...entry })], ['LTRIM', key, 0, 299]]);
   } catch { /* the audit trail must never break the action being logged */ }
 }
-async function getAudit(limit = 10) {
-  try { return (await kv.cmd('LRANGE', K.audit, 0, limit - 1)).map(parse).filter(Boolean); } catch { return []; }
+async function getAudit(limit = 10, sub = false) {
+  try { return (await kv.cmd('LRANGE', sub ? K.auditSub : K.audit, 0, limit - 1)).map(parse).filter(Boolean); } catch { return []; }
 }
 
 /* ================= announcements ================= */
 async function createAnnouncement(a) {
   const rec = {
     id: genId('n'), title: clip(a.title, 160), message: clip(a.message, 5000),
-    audience: a.audience === 'selected' ? 'selected' : 'all', userIds: a.audience === 'selected' ? a.userIds || [] : [],
+    audience: ['selected', 'subadmins'].includes(a.audience) ? a.audience : 'all', userIds: a.audience === 'selected' ? a.userIds || [] : [],
     countdownEndsAt: a.countdownEndsAt || null, createdAt: iso()
   };
   await kv.pipeline([['SET', K.ann(rec.id), JSON.stringify(rec), 'EX', 7776000], ['LPUSH', K.annList, rec.id], ['LTRIM', K.annList, 0, 99]]);
@@ -293,9 +324,10 @@ async function deleteAnnouncement(id) {
   await kv.pipeline([['DEL', K.ann(id)], ['LREM', K.annList, 0, id]]);
 }
 async function announcementsFor(user) {
-  const [list, read] = await Promise.all([listAnnouncements(), kv.cmd('SMEMBERS', K.annRead(user.id))]);
+  const list = await listAnnouncements();   // permanent: members cannot dismiss; the admin deletes them
+  const isSub = user.role === 'subadmin';
   return list
-    .filter((a) => a.audience === 'all' || a.userIds.includes(user.id))
+    .filter((a) => a.audience === 'all' || (isSub && a.audience === 'subadmins') || (a.userIds || []).includes(user.id))
     .slice(0, 5);
 }
 const dismissAnnouncement = (userId, annId) => kv.cmd('SADD', K.annRead(userId), annId);
@@ -316,11 +348,11 @@ async function getProgress(id) { return parse(await kv.cmd('GET', progressKey(id
 module.exports = {
   genId, normEmail, effectiveLimits, defaultLimits,
   canManageAccountsOf, createUser, getUser, getUserByEmail, updateUser, deleteUser, listUsers,
-  createPublisher, getPublisher, updatePublisher, listPublishers, listPublishersWithUsage, getPublisherUsage,
+  createPublisher, getPublisher, updatePublisher, listPublishers, listPublishersWithUsage, getPublisherUsage, listSubadmins, listSubadminsWithUsage,
   createAccount, getAccount, updateAccount, deleteAccount, listAccounts,
   addMedia, listMedia,
-  addPost, getPostHistory, getPostSummary, deletePost, clearPostHistory, getMonthlyPostCount,
-  getPlatformStats, audit, getAudit,
+  addPost, getPostPage, getPostHistory, getPostSummary, deletePost, clearPostHistory, getMonthlyPostCount,
+  getPlatformStats, getSubStats, audit, getAudit,
   createAnnouncement, listAnnouncements, deleteAnnouncement, announcementsFor, dismissAnnouncement,
   getCounter, bumpCounter, resetCounter, setProgress, getProgress
 };
