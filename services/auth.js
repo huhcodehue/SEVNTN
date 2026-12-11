@@ -181,7 +181,7 @@ async function loadContext(data) {
   const publisher = await retry(() => db.getPublisher(user.publisherId));
   if (!publisher) return { reason: 'invalid' };
   if (publisher.status !== 'active') return { reason: 'suspended' };
-  return { ctx: { user, isSuper: false, publisher, role: user.role, canManageAccounts: db.canManageAccountsOf(user) && ['owner', 'editor'].includes(user.role) } };
+  return { ctx: { user, isSuper: false, publisher, role: user.role, canManageAccounts: user.role === 'subadmin' || (db.canManageAccountsOf(user) && ['owner', 'editor'].includes(user.role)) } };
 }
 
 async function requireAuth(req, res, next) {
