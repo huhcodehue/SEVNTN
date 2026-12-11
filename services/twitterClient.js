@@ -340,8 +340,8 @@ class TwitterClient {
 
   /**
    * Publish an organic post with the Website Card attached using the Ads API.
-   * Eliminates BotGuard / Error 226 completely, does not need kdt, allows datacenter IPs,
-   * costs $0, and publishes organically to the public timeline (nullcasted: false).
+   * Target endpoint: POST https://ads-api.x.com/11/accounts/{adsAccountId}/tweet
+   * Encoded as form-urlencoded (required by X Ads endpoint).
    */
   async postTweet(statusText, mediaId, websiteUrl, headline) {
     if (!/^https?:\/\//i.test(websiteUrl)) {
@@ -355,55 +355,84 @@ class TwitterClient {
 
     // 2. Resolve numeric user ID
     const userId = await this.resolveUserId();
-
-    // 3. Build Ads Tweet payload (nullcasted: false -> public timeline post)
-    const tweetBody = {
-      text: (statusText || '').trim() || headline,
-      card_uri: card.card_uri,
-      nullcasted: false
-    };
-
-    if (userId) {
-      tweetBody.as_user_id = userId;
+    if (!userId) {
+      throw new Error('Could not determine your numeric X User ID for the Ads API. Make sure twid is present in your cookies or the Ads account has access.');
     }
 
-    console.log(`[Publish] Posting tweet via Ads API for account ${this.adsAccountId}...`, JSON.stringify(tweetBody));
+    // 3. Build URL-encoded form data (as expected by /accounts/{account_id}/tweet)
+    const formParams = new URLSearchParams();
+    formParams.append('as_user_id', String(userId));
+    formParams.append('text', (statusText || '').trim() || headline);
+    formParams.append('card_uri', card.card_uri);
+    formParams.append('nullcasted', 'false'); // false = organic public timeline post
+
+    console.log(`[Publish] Posting tweet to /accounts/${this.adsAccountId}/tweet with as_user_id=${userId}...`);
 
     let res;
     try {
-      // In X Ads API v11, the Tweets collection is at POST /11/tweets?account_id={id}
-      res = await this._adsRequest(
-        'POST',
-        `/tweets?account_id=${encodeURIComponent(this.adsAccountId)}`,
-        tweetBody,
-        'Publishing Tweet via Ads API'
+      // Direct call using the Ads session with form-urlencoded header
+      res = await axios.post(
+        `${ADS_HOST}/11/accounts/${this.adsAccountId}/tweet`,
+        formParams.toString(),
+        {
+          headers: {
+            ...this._adsHeaders(false),
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          timeout: 30000
+        }
       );
+      res = res.data;
     } catch (err) {
-      // If /tweets?account_id=... returns 404 on this version, fallback to /accounts/:id/tweet
-      if (/not be found|404/i.test(err.message)) {
-        console.log('[Publish] Retrying with /accounts/:id/tweet fallback...');
+      // In case v11 expects them as query parameters instead of body
+      if (err.response?.status === 400 && /as_user_id/i.test(JSON.stringify(err.response?.data))) {
+        console.log('[Publish] Retrying with query parameters...');
         try {
-          res = await this._adsRequest(
-            'POST',
-            `/accounts/${this.adsAccountId}/tweet`,
-            tweetBody,
-            'Publishing Tweet via Ads API (fallback)'
+          const queryUrl = `${ADS_HOST}/11/accounts/${this.adsAccountId}/tweet?${formParams.toString()}`;
+          const retryRes = await axios.post(
+            queryUrl,
+            null,
+            {
+              headers: this._adsHeaders(false),
+              timeout: 30000
+            }
           );
-        } catch (innerErr) {
-          const rawErr = xErrorText(innerErr);
-          console.error(`[Publish] Ads API tweet fallback failed: ${rawErr}`);
-          const e = new Error(cleanXMessage(rawErr) || 'Ads API tweet creation failed.');
+          res = retryRes.data;
+        } catch (retryErr) {
+          const rawErr = xErrorText(retryErr);
+          console.error(`[Publish] Ads API tweet retry failed: ${rawErr}`);
+          const cleanMsg = cleanXMessage(rawErr);
+          const e = new Error(cleanMsg || 'Ads API tweet creation failed.');
           e.cardUri = card.card_uri;
           throw e;
         }
       } else {
         const rawErr = xErrorText(err);
         console.error(`[Publish] Ads API tweet creation failed: ${rawErr}`);
-        const e = new Error(cleanXMessage(rawErr) || 'Ads API tweet creation failed.');
+        const cleanMsg = cleanXMessage(rawErr);
+        const e = new Error(cleanMsg || 'Ads API tweet creation failed.');
         e.cardUri = card.card_uri;
         throw e;
       }
     }
+
+    const tweetData = res?.data || res;
+    const postId = tweetData?.id_str || tweetData?.id || tweetData?.tweet_id;
+
+    if (!postId || !/^\d+$/.test(String(postId))) {
+      console.error(`[Publish] Ads API returned unexpected response without post ID:`, JSON.stringify(res));
+      const err = new Error('X accepted the request but did not return a tweet ID. Check the account on x.com.');
+      err.cardUri = card.card_uri;
+      throw err;
+    }
+
+    console.log(`[Publish] Tweet successfully published! Post ID: ${postId}`);
+    return {
+      success: true,
+      postId: String(postId),
+      cardUri: card.card_uri
+    };
+  }
 
     const tweetData = res?.data || res;
     const postId = tweetData?.id_str || tweetData?.id || tweetData?.tweet_id;
