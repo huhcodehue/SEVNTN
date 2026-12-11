@@ -133,6 +133,28 @@
       ],
       "destination": "/login.html",
       "permanent": false
+    },
+    {
+      "source": "/admin-subadmins.html",
+      "missing": [
+        {
+          "type": "cookie",
+          "key": "bluebee_session"
+        }
+      ],
+      "destination": "/login.html",
+      "permanent": false
+    },
+    {
+      "source": "/admin-subadmin-detail.html",
+      "missing": [
+        {
+          "type": "cookie",
+          "key": "bluebee_session"
+        }
+      ],
+      "destination": "/login.html",
+      "permanent": false
     }
   ]
 }
