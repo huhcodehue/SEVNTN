@@ -41,11 +41,7 @@ function parseXCookie(text) {
   });
   const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9._%-]{16,400}$/.test(v);
   if (!ok(out.auth_token) || !ok(out.ct0)) return null;
-  const extra = order
-    .filter((n) => !['auth_token', 'ct0'].includes(n.toLowerCase()) && /^[A-Za-z0-9_.-]{1,40}$/.test(n) && /^[^\s;,"\\]{1,1500}$/.test(out[n.toLowerCase()]))
-    .map((n) => `${n}=${out[n.toLowerCase()]}`)
-    .join('; ')
-    .slice(0, 4000);
+  const extra = /^[A-Za-z0-9._%-]{3,100}$/.test(out.twid || '') ? `twid=${out.twid}` : '';
   return { authToken: out.auth_token, ct0: out.ct0, extra };
 }
 
