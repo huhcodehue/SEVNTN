@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Subadmin · Bluebee</title>
+  <style>html.auth-pending body{visibility:hidden}</style>
+  <script src="/assets/auth-guard.js"></script>
+  <link rel="stylesheet" href="/assets/app.css">
+  <link rel="stylesheet" href="/assets/admin.css">
+</head>
+<body class="dashboard-body">
+  <div class="app-frame">
+    <!-- Sidebar: the menu and user box are filled in by shell.js for your role -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <a href="/"><span><strong>Bluebee</strong></span></a>
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close navigation">×</button>
+      </div>
+      <nav class="sidebar-nav"></nav>
+      <div class="sidebar-user"></div>
+    </aside>
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <div class="main-column">
+      <button type="button" class="menu-toggle floating-menu" id="menuToggle" aria-label="Open navigation">☰</button>
+      <main class="content-shell">
+        <section class="page-head">
+          <div>
+            <a class="back-link" href="/admin-subadmins.html">← Subadmins</a>
+            <h1 id="subTitle">Subadmin</h1>
+            <p id="subSub">Accounts, limits and post activity for this subadmin.</p>
+          </div>
+        </section>
+        <section class="metric-grid" id="detailMetrics"></section>
+        <div class="dashboard-grid">
+          <section class="panel">
+            <div class="section-head"><div><span class="eyebrow">Configuration</span><h2>Settings</h2></div></div>
+            <form class="stack" id="subEditForm">
+              <label>Name<input name="name" required maxlength="80"></label>
+              <label>Status
+                <select name="status"><option value="active">Active</option><option value="suspended">Suspended</option></select>
+                <small>Suspended subadmins are locked out immediately and cannot post.</small>
+              </label>
+              <div class="form-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">
+                <label>X account limit<input name="xAccounts" type="number" min="1"></label>
+                <label>Monthly posts<input name="monthlyPosts" type="number" min="1"></label>
+              </div>
+              <div class="form-actions">
+                <button class="button secondary" type="button" id="resetPw">Reset password</button>
+                <button class="button" type="submit" id="subSave">Save</button>
+              </div>
+            </form>
+          </section>
+          <aside class="panel edit-summary">
+            <span class="eyebrow">Login</span>
+            <h2>Subadmin user</h2>
+            <div class="summary-meta"><span>Email</span><code id="subEmail">–</code></div>
+            <div class="summary-meta"><span>Created</span><code id="subCreated">–</code></div>
+          </aside>
+        </div>
+        <section class="panel table-wrap" style="margin-top:20px">
+          <div class="section-head padded"><div><span class="eyebrow">Read only</span><h2 id="acctCount">X accounts</h2></div></div>
+          <div class="list-search">
+            <label for="acctSearch">Search accounts</label>
+            <input type="search" id="acctSearch" placeholder="Label, @username, or Ads ID" autocomplete="off">
+            <p class="list-search-status" id="acctStatus" role="status" aria-live="polite"></p>
+          </div>
+          <div class="table-scroll"><table>
+            <thead><tr><th>Account</th><th>Ads ID</th><th>Session</th><th>Status</th><th>Added</th></tr></thead>
+            <tbody id="acctRows"></tbody>
+          </table></div>
+        </section>
+        <section class="panel table-wrap" style="margin-top:20px">
+          <div class="section-head padded"><div><span class="eyebrow">Post activity</span><h2 id="actCount">Posts</h2></div></div>
+          <div class="table-scroll"><table>
+            <thead><tr><th>When</th><th>X account</th><th>Headline</th><th>Result</th></tr></thead>
+            <tbody id="actRows"></tbody>
+          </table></div>
+          <div class="empty-state" id="actEmpty" hidden>No posts yet.</div>
+          <div class="form-actions" style="padding:16px 22px"><button class="button secondary" type="button" id="moreBtn" hidden>Load more</button></div>
+        </section>
+        <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      </main>
+    </div>
+  </div>
+
+  <script src="/assets/common.js"></script>
+  <script src="/assets/shell.js"></script>
+  <script src="/assets/admin-subadmin-detail.js"></script>
+</body>
+</html>
