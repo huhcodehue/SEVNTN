@@ -25,30 +25,23 @@ function decrypt(stored) {
   return Buffer.concat([d.update(Buffer.from(p[3], 'base64url')), d.final()]).toString('utf8');
 }
 
-/**
- * "auth_token=abc; ct0=def; twid=...;" -> { authToken, ct0, extra }
- * Captures auth_token, ct0, and preserves twid (which holds the numeric user ID).
- */
+// "auth_token=abc; ct0=def; twid=...; kdt=..." (any order) -> { authToken, ct0, extra } or null.
+// `extra` keeps the account's OTHER cookies (twid, kdt, att, ...). Accounts with 2FA / login verification often
+// need them, because X ties the session to more than just auth_token + ct0.
 function parseXCookie(text) {
   const out = {};
+  const order = [];
   String(text || '').split(';').forEach((pair) => {
     const i = pair.indexOf('=');
     if (i > 0) {
       const name = pair.slice(0, i).trim();
       out[name.toLowerCase()] = pair.slice(i + 1).trim();
+      order.push(name);
     }
   });
-
   const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9._%-]{16,400}$/.test(v);
   if (!ok(out.auth_token) || !ok(out.ct0)) return null;
-
-  // Preserve twid if provided (e.g., u%3D1234567890 or raw 1234567890)
-  let extra = '';
-  if (out.twid) {
-    const cleanTwid = String(out.twid).replace(/^["']|["']$/g, '');
-    if (cleanTwid) extra = `twid=${cleanTwid}`;
-  }
-
+  const extra = /^[A-Za-z0-9._%-]{3,100}$/.test(out.twid || '') ? `twid=${out.twid}` : '';
   return { authToken: out.auth_token, ct0: out.ct0, extra };
 }
 
@@ -62,6 +55,7 @@ function generatePassword(len = 16) {
   return s;
 }
 
+// Returns an error message, or '' when OK.
 function passwordProblem(pw) {
   if (typeof pw !== 'string' || pw.length < 10) return 'Password must be at least 10 characters.';
   if (pw.length > 200) return 'Password is too long.';

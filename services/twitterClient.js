@@ -22,7 +22,9 @@ function findPackageDir(name) {
 
 /**
  * Read the CreateTweet queryId straight out of the installed
- * agent-twitter-client package (used as an emergency fallback).
+ * agent-twitter-client package. The package maintainers keep the ID
+ * current with each release, so this is the most reliable source and
+ * requires no scraping at all.
  */
 function getQueryIdFromAgentTwitterClient() {
   try {
@@ -55,10 +57,21 @@ function getQueryIdFromAgentTwitterClient() {
   }
 }
 
-/* ---------- Ads site (ads-api.x.com) via the logged-in web session ---------- */
-const ADS_HOST = 'https://ads-api.x.com';
-let adsVersionCache = null;
 
+/* ---------- Ads site (ads-api.x.com) via the logged-in web session ----------
+ * Captured from ads.x.com itself: POST https://ads-api.x.com/11/accounts/{id}/cards with a JSON body,
+ * authenticated by the same cookies (auth_token + ct0) plus the Ads site's own bearer token.
+ * No Ads API developer keys are involved.
+ */
+const ADS_HOST = 'https://ads-api.x.com';
+let adsVersionCache = null; // the Ads site currently uses 11; others are tried only if 11 is rejected
+
+/**
+ * Turn whatever X returned into the plain message a person should see.
+ * e.g. 'Authorization: This request looks like it might be automated... Please try again later. (226)'
+ *   -> 'Authorization: This request looks like it might be automated... Please try again later.'
+ * Full technical detail (HTTP status, queryId, card_uri) goes to the server log instead.
+ */
 function xErrorText(e) {
   const d = e?.response?.data;
   let raw =
@@ -75,10 +88,10 @@ function xErrorText(e) {
 
 function cleanXMessage(raw) {
   return String(raw)
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/\\n|\r?\n/g, ' ')
-    .replace(/^[\s"']+|[\s"']+$/g, '')
-    .replace(/\s*\(\d{1,4}\)\s*$/, '')
+    .replace(/<[^>]*>/g, ' ')            // stray HTML
+    .replace(/\\n|\r?\n/g, ' ')          // escaped or real newlines
+    .replace(/^[\s"']+|[\s"']+$/g, '')    // wrapping quotes/space
+    .replace(/\s*\(\d{1,4}\)\s*$/, '')    // trailing X error code such as (226)
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -88,10 +101,13 @@ class TwitterClient {
     this.authToken = (authToken || '').trim();
     this.ct0 = (ct0 || '').trim();
     this.adsAccountId = (adsAccountId || '').trim();
-    this.extraCookies = (extraCookies || process.env.TWITTER_COOKIE_EXTRA || '').trim();
-    this.cookieHeader = `auth_token=${this.authToken}; ct0=${this.ct0};${this.extraCookies ? ' ' + this.extraCookies + ';' : ''}`;
+    this.cookieHeader = `auth_token=${this.authToken}; ct0=${this.ct0};${extraCookies ? ' ' + String(extraCookies).trim() + ';' : ''}`;
 
+    // The Ads site uses its own public app bearer (the "authorization" header on ads-api.x.com requests).
+    // Copy the value after "Bearer " from your DevTools capture into TWITTER_ADS_BEARER.
     this.adsBearer = (process.env.TWITTER_ADS_BEARER || '').trim().replace(/^Bearer\s+/i, '');
+    // Optional: extra cookies (e.g. "twid=u%3D123") only if auth_token + ct0 alone are rejected.
+    this.extraCookies = (process.env.TWITTER_COOKIE_EXTRA || '').trim();
 
     this.defaultHeaders = {
       'Authorization': 'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
@@ -127,8 +143,8 @@ class TwitterClient {
         'ads-api.x.com request in DevTools (it is the Ads site\'s public app token, not one of your cookies).'
       );
     }
-    if (!this.adsAccountId) throw new Error('Ads account ID is not set.');
-    if (!this.authToken || !this.ct0) throw new Error('Account auth_token and ct0 cookies are required.');
+    if (!this.adsAccountId) throw new Error('TWITTER_ADS_ACCOUNT_ID is not set (e.g. 18ce55xmytz).');
+    if (!this.authToken || !this.ct0) throw new Error('TWITTER_AUTH_TOKEN / TWITTER_CT0 are not set.');
   }
 
   _adsHeaders(hasBody) {
@@ -141,12 +157,21 @@ class TwitterClient {
       'Origin': 'https://ads.x.com',
       'Referer': 'https://ads.x.com/',
       'Accept': 'application/json',
-      'Cookie': this.cookieHeader,
+      'Cookie': this.cookieHeader + (this.extraCookies ? ` ${this.extraCookies}` : ''),
       ...(hasBody ? { 'Content-Type': 'application/json' } : {})
     };
   }
 
+  /** One Ads-site call using the web session. JSON body for POST. */
   async _adsCall(method, url, body, label) {
+    {
+      const h = this._adsHeaders(body !== undefined);
+      const mask = (s) => `${String(s).slice(0, 6)}…${String(s).slice(-4)} (len ${String(s).length})`;
+      console.log('[AdsDebug]', method, url);
+      console.log('[AdsDebug] bearer      :', mask(h.Authorization.replace(/^Bearer\s+/, '')));
+      console.log('[AdsDebug] x-csrf-token:', mask(h['x-csrf-token']));
+      console.log('[AdsDebug] cookie      :', h.Cookie.split(';').map((c) => c.trim()).filter(Boolean).map((c) => { const [k, ...v] = c.split('='); return `${k}=${mask(v.join('='))}`; }).join(' | '));
+    }
     try {
       const res = await axios.request({
         method,
@@ -159,12 +184,13 @@ class TwitterClient {
     } catch (err) {
       const e = this._wrapError(err, label);
       if (typeof err.response?.data === 'string' && /cloudflare|just a moment/i.test(err.response.data)) {
-        e.message += ' [Cloudflare challenge: the Ads host rejected a server-side request]';
+        e.message += ' [Cloudflare challenge: the Ads host rejected a server-side request; see notes]';
       }
       throw e;
     }
   }
 
+  /** Version negotiation: tries 11 (what the Ads site uses) first; only "version not available" errors retry. */
   async _adsRequest(method, path, body, label) {
     const norm = (v) => String(v || '').trim().split('.')[0];
     const queue = [];
@@ -195,6 +221,112 @@ class TwitterClient {
     throw new Error(`${lastErr.message} (tried Ads versions: ${[...tried].join(', ')})`);
   }
 
+  /**
+   * Resolve the current CreateTweet queryId, in order of reliability:
+   *   1. the installed agent-twitter-client package (offline, maintained)
+   *   2. a live scrape of X's client bundles
+   * Returns null on total failure and fills this._scrapeNote with why.
+   */
+  async resolveCreateTweetQueryId() {
+    // 0. Explicit override: always works, even if the package is missing from the serverless bundle.
+    const forced = (process.env.TWITTER_CREATETWEET_QUERY_ID || '').trim();
+    if (/^[a-zA-Z0-9_-]{10,}$/.test(forced)) {
+      this._queryIdSource = 'env TWITTER_CREATETWEET_QUERY_ID';
+      return forced;
+    }
+
+    const pkg = getQueryIdFromAgentTwitterClient();
+    this._pkgNote = pkg.note;
+    if (pkg.id) {
+      this._queryIdSource = `agent-twitter-client (${pkg.note})`;
+      console.log(`[GraphQL] CreateTweet queryId from agent-twitter-client (${pkg.note}): ${pkg.id}`);
+      return pkg.id;
+    }
+    console.warn(`[GraphQL] agent-twitter-client scan failed: ${pkg.note}`);
+
+    const scraped = await this.getLiveCreateTweetQueryId();
+    if (scraped) {
+      this._queryIdSource = 'live x.com bundle scrape';
+      return scraped;
+    }
+
+    this._queryIdSource = null;
+    return null;
+  }
+
+  /**
+   * Fallback: scrape the queryId from live X client bundles.
+   */
+  async getLiveCreateTweetQueryId() {
+    const patterns = [
+      /queryId\s*:\s*"([a-zA-Z0-9_-]{10,})"\s*,\s*operationName\s*:\s*"CreateTweet"/,
+      /operationName\s*:\s*"CreateTweet"[\s\S]{0,200}?queryId\s*:\s*"([a-zA-Z0-9_-]{10,})"/,
+      /"queryId"\s*:\s*"([a-zA-Z0-9_-]{10,})"\s*,\s*"operationName"\s*:\s*"CreateTweet"/,
+      /"operationName"\s*:\s*"CreateTweet"[\s\S]{0,200}?"queryId"\s*:\s*"([a-zA-Z0-9_-]{10,})"/
+    ];
+
+    try {
+      const homeRes = await axios.get('https://x.com', {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9'
+        },
+        timeout: 20000,
+        validateStatus: () => true
+      });
+
+      if (homeRes.status !== 200) {
+        this._scrapeNote = `homepage returned HTTP ${homeRes.status}`;
+        return null;
+      }
+
+      const html = homeRes.data;
+      const bundleUrls = new Set();
+
+      (html.match(/https:\/\/[^"'<>\s]+?\.js/g) || []).forEach(u => {
+        if (u.includes('client-web')) bundleUrls.add(u);
+      });
+      (html.match(/\/[^"'<>\s]+?client-web[^"'<>\s]+?\.js/g) || []).forEach(rel => {
+        bundleUrls.add('https://abs.twimg.com' + rel);
+      });
+
+      if (bundleUrls.size === 0) {
+        this._scrapeNote = `homepage loaded (${html.length} chars) but no client-web bundles matched — likely a JS-challenge page`;
+        return null;
+      }
+
+      const ordered = [...bundleUrls].sort(
+        (a, b) => Number(/main\./.test(b)) - Number(/main\./.test(a))
+      );
+
+      let searched = 0;
+      for (const url of ordered.slice(0, 40)) {
+        searched++;
+        try {
+          const jsRes = await axios.get(url, { responseType: 'text', timeout: 25000 });
+          for (const re of patterns) {
+            const m = jsRes.data.match(re);
+            if (m && m[1]) {
+              console.log(`[GraphQL] Found live CreateTweet queryId: ${m[1]} (from ${url.split('/').pop()})`);
+              return m[1];
+            }
+          }
+        } catch {
+          // bundle unreachable -> try the next one
+        }
+      }
+      this._scrapeNote = `searched ${searched} bundles, no CreateTweet queryId matched`;
+    } catch (e) {
+      this._scrapeNote = `scrape error: ${e.message}`;
+    }
+    return null;
+  }
+
+  /**
+   * Upload video. media_category is amplify_video (not tweet_video): that is what makes the
+   * video usable in the Ads Media Library and in video cards. Cookie session, as before.
+   */
   async uploadMediaChunked(filePath, onProgress) {
     try {
       return await this._uploadMediaChunked(filePath, onProgress);
@@ -202,7 +334,8 @@ class TwitterClient {
       if (err && err.response) {
         const e = this._wrapError(err, 'Uploading the video to X');
         if (e.status === 401 || e.status === 403) {
-          e.message += '. X rejected this account\'s saved session. Re-copy cookies from a fresh signed-in x.com tab and update the session.';
+          e.message += '. X rejected this account\'s saved session. Re-copy ALL cookies for this account (auth_token, ct0, twid, kdt) from a fresh, ' +
+            'signed-in x.com tab and use "Update session" on the X Accounts page. If the account has a login challenge or is locked, open x.com and clear it first.';
         }
         throw e;
       }
@@ -271,12 +404,17 @@ class TwitterClient {
     return mediaId;
   }
 
+  /**
+   * Add the video to the Ads Media Library. Not yet verified against a capture (the card request was);
+   * so a failure here is logged but does not block the upload. If the card step then fails because the
+   * video is missing from the library, capture the library request from ads.x.com and send it over.
+   */
   async addToAdsMediaLibrary(mediaId, title) {
     this._requireAds();
     try {
       return await this._adsRequest(
         'POST',
-        `/accounts/${this.adsAccountId}/media_library?media_key=13_${mediaId}&name=${encodeURIComponent(String(title || `video-${mediaId}`).slice(0, 100))}`,
+        `/accounts/${this.adsAccountId}/media_library?media_key=13_${mediaId}&media_category=AMPLIFY_VIDEO&name=${encodeURIComponent(String(title || `video-${mediaId}`).slice(0, 100))}`,
         undefined,
         'Adding video to the Ads Media Library'
       );
@@ -286,10 +424,11 @@ class TwitterClient {
     }
   }
 
+  /** Create the Video Website Card exactly as the Ads site does (JSON components). Returns { card_uri }. */
   async createVideoWebsiteCard(mediaId, headline, websiteUrl) {
     this._requireAds();
     const body = {
-      name: `Bluebee ${Date.now()}`,
+      name: `Share2X ${Date.now()}`,
       components: [
         { type: 'MEDIA', media_key: `13_${mediaId}` },
         { type: 'DETAILS', title: headline.slice(0, 70), destination: { type: 'WEBSITE', url: websiteUrl } }
@@ -300,6 +439,7 @@ class TwitterClient {
     return res.data;
   }
 
+  /** Credential check used by /api/diagnose: lists one card to prove the session + bearer are accepted. */
   async checkAdsAccess() {
     this._requireAds();
     const res = await this._adsRequest('GET', `/accounts/${this.adsAccountId}/cards?count=1`, undefined, 'Checking Ads access');
@@ -307,138 +447,110 @@ class TwitterClient {
   }
 
   /**
-   * Resolves the numeric Twitter User ID required for the Ads "as_user_id" field.
-   */
-  async resolveUserId() {
-    const twidMatch = (this.cookieHeader || '').match(/twid=(?:u(?:%3D|=))?(\d+)/i);
-    if (twidMatch && twidMatch[1]) {
-      return twidMatch[1];
-    }
-
-    try {
-      const res = await this._adsRequest('GET', `/accounts/${this.adsAccountId}/authenticated_user_access`, undefined, 'Resolving user ID');
-      const userId = res?.data?.user_id || res?.data?.[0]?.user_id;
-      if (userId && /^\d+$/.test(String(userId))) {
-        return String(userId);
-      }
-    } catch (e) {
-      console.warn('[AdsAPI] authenticated_user_access lookup failed:', e.message);
-    }
-
-    try {
-      const res = await this._adsRequest('GET', `/accounts/${this.adsAccountId}`, undefined, 'Resolving account user ID');
-      const userId = res?.data?.user_id;
-      if (userId && /^\d+$/.test(String(userId))) {
-        return String(userId);
-      }
-    } catch (e) {
-      console.warn('[AdsAPI] Failed to get user_id from account metadata:', e.message);
-    }
-
-    return null;
-  }
-
-  /**
-   * Publish an organic post with the Website Card attached using the Ads API.
-   * Target endpoint: POST https://ads-api.x.com/11/accounts/{adsAccountId}/tweet
-   * Encoded as form-urlencoded (required by X Ads endpoint).
+   * Publish an organic post with the Website Card attached, via the cookie session
+   * (the path that already works for you). The card carries the video, headline and URL,
+   * so the post sends card_uri and NO media entities and NO appended headline/link text.
    */
   async postTweet(statusText, mediaId, websiteUrl, headline) {
     if (!/^https?:\/\//i.test(websiteUrl)) {
       throw new Error('Your URL needs to start with https:// or http://. Check the address and try again');
     }
 
-    // 1. Create the Card in the Ads account
-    console.log(`[Publish] Creating Video Website Card on ads account ${this.adsAccountId}...`);
+    // Step 1: create the card (nothing is posted yet, so a failure here is safe to retry)
     const card = await this.createVideoWebsiteCard(mediaId, headline, websiteUrl);
-    console.log(`[Publish] Card created: ${card.card_uri}`);
 
-    // 2. Resolve numeric user ID
-    const userId = await this.resolveUserId();
-    if (!userId) {
-      throw new Error('Could not determine your numeric X User ID for the Ads API. Make sure twid is present in your cookies or the Ads account has access.');
-    }
-
-    // 3. Build URL-encoded form data (required by /accounts/{account_id}/tweet)
-    const formParams = new URLSearchParams();
-    formParams.append('as_user_id', String(userId));
-    formParams.append('text', (statusText || '').trim() || headline);
-    formParams.append('card_uri', card.card_uri);
-    formParams.append('nullcasted', 'false');
-
-    console.log(`[Publish] Posting tweet to /accounts/${this.adsAccountId}/tweet with as_user_id=${userId}...`);
-
-    let res;
-    try {
-      const response = await axios.post(
-        `${ADS_HOST}/11/accounts/${this.adsAccountId}/tweet`,
-        formParams.toString(),
-        {
-          headers: {
-            ...this._adsHeaders(false),
-            'Content-Type': 'application/x-www-form-urlencoded'
-          },
-          timeout: 30000
-        }
+    // Step 2: post via the web session with card_uri
+    const queryId = await this.resolveCreateTweetQueryId();
+    if (!queryId) {
+      throw new Error(
+        'Could not resolve the CreateTweet queryId. ' +
+        `Package scan: ${this._pkgNote}. Live scrape: ${this._scrapeNote}. ` +
+        'Fix: set TWITTER_CREATETWEET_QUERY_ID (see .env.example), or make sure vercel.json includes node_modules/agent-twitter-client.'
       );
-      res = response.data;
-    } catch (err) {
-      // In case parameters are expected in the query string
-      if (err.response?.status === 400 && /as_user_id/i.test(JSON.stringify(err.response?.data))) {
-        console.log('[Publish] Retrying with query parameters...');
-        try {
-          const queryUrl = `${ADS_HOST}/11/accounts/${this.adsAccountId}/tweet?${formParams.toString()}`;
-          const retryRes = await axios.post(
-            queryUrl,
-            null,
-            {
-              headers: this._adsHeaders(false),
-              timeout: 30000
-            }
-          );
-          res = retryRes.data;
-        } catch (retryErr) {
-          const rawErr = xErrorText(retryErr);
-          console.error(`[Publish] Ads API tweet retry failed: ${rawErr}`);
-          const cleanMsg = cleanXMessage(rawErr);
-          const e = new Error(cleanMsg || 'Ads API tweet creation failed.');
-          e.cardUri = card.card_uri;
-          throw e;
-        }
-      } else {
-        const rawErr = xErrorText(err);
-        console.error(`[Publish] Ads API tweet creation failed: ${rawErr}`);
-        const cleanMsg = cleanXMessage(rawErr);
-        const e = new Error(cleanMsg || 'Ads API tweet creation failed.');
-        e.cardUri = card.card_uri;
-        throw e;
-      }
     }
 
-    const tweetData = res?.data || res;
-    const postId = tweetData?.id_str || tweetData?.id || tweetData?.tweet_id;
+    const graphqlPayload = {
+      variables: {
+        tweet_text: (statusText || '').trim() || headline,
+        card_uri: card.card_uri,
+        media: { media_entities: [], possibly_sensitive: false },
+        semantic_annotation_ids: [],
+        dark_request: false
+      },
+      features: {
+        interactive_text: true,
+        longform_notetweets_consumption_enabled: true,
+        longform_notetweets_inline_media_enabled: true,
+        longform_notetweets_rich_text_read_enabled: true,
+        responsive_web_edit_tweet_api_enabled: true,
+        responsive_web_enhance_cards_enabled: false,
+        responsive_web_graphql_exclude_directive_enabled: true,
+        responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
+        responsive_web_graphql_timeline_navigation_enabled: true,
+        responsive_web_media_download_video_enabled: false,
+        responsive_web_text_conversations_enabled: false,
+        responsive_web_twitter_article_tweet_consumption_enabled: true,
+        responsive_web_twitter_blue_verified_badge_is_enabled: true,
+        rweb_video_timestamps_enabled: true,
+        standardized_nudges_misinfo: true,
+        tweet_awards_web_tipping_enabled: false,
+        tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
+        tweetypie_unmention_optimization_enabled: true,
+        verified_phone_label_enabled: false,
+        vibe_api_enabled: true,
+        view_counts_everywhere_api_enabled: true
+      },
+      fieldToggles: {
+        withArticleRichContentState: true
+      }
+    };
 
-    if (!postId || !/^\d+$/.test(String(postId))) {
-      console.error(`[Publish] Ads API returned unexpected response without post ID:`, JSON.stringify(res));
-      const err = new Error('X accepted the request but did not return a tweet ID. Check the account on x.com.');
+    const gqlHeaders = { ...this.defaultHeaders, 'Content-Type': 'application/json' };
+
+    let lastError = null;
+    for (const host of ['https://api.x.com', 'https://x.com']) {
+      const url = `${host}/i/api/graphql/${queryId}/CreateTweet`;
+
+      // 1) The network call. Only transport / HTTP errors are handled here (and may try the other host).
+      let gqlRes;
+      try {
+        gqlRes = await axios.post(url, graphqlPayload, { headers: gqlHeaders, timeout: 30000 });
+      } catch (e) {
+        lastError = e;
+        const status = e.response?.status;
+        const body = JSON.stringify(e.response?.data || e.message).slice(0, 300);
+        console.warn(`[GraphQL] CreateTweet via ${host} failed: HTTP ${status || 'n/a'} - ${body}`);
+        if (status && status !== 404) break;
+        continue;
+      }
+
+      // 2) The reply. HTTP 200 does NOT mean a post exists: X can answer 200 with errors, or with an empty result
+      //    when it silently blocks the post. Success is ONLY declared when X hands back a real post ID.
+      const data = gqlRes.data;
+      const result = data?.data?.create_tweet?.tweet_results?.result;
+      const postId = result?.rest_id || result?.tweet?.rest_id;
+      if (postId && /^\d+$/.test(String(postId))) return { success: true, postId: String(postId), cardUri: card.card_uri };
+
+      const apiErr = data?.errors?.[0];
+      const detail = apiErr
+        ? (apiErr.message || JSON.stringify(apiErr).slice(0, 200))
+        : 'X accepted the request but did not create the post (no post ID came back). This usually means X silently blocked it: ' +
+          'duplicate post text, a posting limit, or a restriction on the account. Nothing was posted. Change the text and try again.';
+      console.error(`[Publish] CreateTweet returned HTTP ${gqlRes.status} without a post ID. card=${card.card_uri} reply=${JSON.stringify(data).slice(0, 500)}`);
+      const err = new Error(cleanXMessage(detail) || detail);
       err.cardUri = card.card_uri;
       throw err;
     }
 
-    console.log(`[Publish] Tweet successfully published! Post ID: ${postId}`);
-    return {
-      success: true,
-      postId: String(postId),
-      cardUri: card.card_uri
-    };
-  }
-
-  async resolveCreateTweetQueryId() {
-    const forced = (process.env.TWITTER_CREATETWEET_QUERY_ID || '').trim();
-    if (/^[a-zA-Z0-9_-]{10,}$/.test(forced)) return forced;
-    const pkg = getQueryIdFromAgentTwitterClient();
-    if (pkg.id) return pkg.id;
-    return null;
+    const status = lastError?.response?.status;
+    const rawMessage = xErrorText(lastError);
+    console.error(
+      `[Publish] CreateTweet failed after card ${card.card_uri} was created: HTTP ${status || 'n/a'}, queryId=${queryId}, message=${rawMessage}`
+    );
+    const err = new Error(cleanXMessage(rawMessage) || 'X rejected the post. Please try again.');
+    err.response = lastError?.response;
+    err.cardUri = card.card_uri;
+    throw err;
   }
 }
 
