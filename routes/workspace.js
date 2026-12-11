@@ -12,7 +12,7 @@ const crypto = require('crypto');
 
 const { TMP_DIR, downloadVideo, probeVideo, convertToCard, generateThumbnail } = require('../services/videoProcessor');
 const { chooseLayout, describe: describeLayout, MAX_SECONDS, MAX_OUTPUT_BYTES } = require('../services/videoLayout');
-const { conversions } = require('../services/queue');
+const { conversions, subConversions } = require('../services/queue');
 const TwitterClient = require('../services/twitterClient');
 const db = require('../services/db');
 const auth = require('../services/auth');
@@ -22,7 +22,10 @@ const { assertPublicUrl } = require('../services/urlGuard');
 const router = express.Router();
 const { requireWorkspace, requireRole } = auth;
 const OWNER = requireRole('owner');
-const CAN_POST = requireRole('owner', 'editor');
+const CAN_POST = requireRole('owner', 'editor', 'subadmin');
+// Subadmins ("super publishers") may post and manage X accounts, but never see post history / activity: the super admin does.
+const NOT_SUBADMIN = (req, res, next) => (req.ctx.role === 'subadmin' ? res.status(403).json({ error: 'Post history is not available for your account.' }) : next());
+const isSub = (ctx) => !!(ctx.publisher && ctx.publisher.type === 'subadmin');
 
 /* ---------- helpers ---------- */
 const publicAccount = (a) => ({
@@ -42,7 +45,7 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 // Accounts this user may use. Owner (and super admin inside a workspace) = every account in the workspace.
 async function accessibleAccounts(ctx) {
   const all = await db.listAccounts(ctx.publisher.id);
-  return ctx.role === 'owner' ? all : all.filter((a) => (ctx.user.accountIds || []).includes(a.id));
+  return ['owner', 'subadmin'].includes(ctx.role) ? all : all.filter((a) => (ctx.user.accountIds || []).includes(a.id));
 }
 const historyScope = (ctx) => (ctx.role === 'owner' ? null : ctx.user.accountIds || []);
 
@@ -74,6 +77,7 @@ router.get('/session', wrap(async (req, res) => {
     authenticated: true,
     user: { id: user.id, name: user.name, email: user.email, role: user.role },
     isSuper,
+    isSubadmin: req.ctx.role === 'subadmin',
     canManageAccounts: !!req.ctx.canManageAccounts,   // show the "X Accounts" menu item + page?
     role,                                   // effective role inside the workspace (owner/editor/viewer) or super_admin
     publisher: publisher ? { id: publisher.id, name: publisher.name, slug: publisher.slug } : null,
@@ -99,7 +103,7 @@ router.use(requireWorkspace);
 /* ================= the account dropdown in the Composer ================= */
 router.get('/me/accounts', wrap(async (req, res) => {
   const accounts = (await accessibleAccounts(req.ctx)).filter((a) => a.status === 'active');
-  res.json({ accounts: accounts.map(publicAccount), canPost: ['owner', 'editor'].includes(req.ctx.role) });
+  res.json({ accounts: accounts.map(publicAccount), canPost: ['owner', 'editor', 'subadmin'].includes(req.ctx.role) });
 }));
 
 /* ================= X accounts =================
@@ -107,12 +111,12 @@ router.get('/me/accounts', wrap(async (req, res) => {
    'full'    : owner / super admin inside a workspace - add, edit, disable, delete, set cookies
    'session' : an editor who was given access - may only update the cookies of the accounts assigned to them */
 const ACCOUNTS = auth.requireAccountsAccess;
-const accountsMode = (ctx) => (ctx.role === 'owner' ? 'full' : 'session');
+const accountsMode = (ctx) => (['owner', 'subadmin'].includes(ctx.role) ? 'full' : 'session');
 
 router.get('/accounts', ACCOUNTS, wrap(async (req, res) => {
   const mode = accountsMode(req.ctx);
   const accounts = mode === 'full' ? await db.listAccounts(req.ctx.publisher.id) : await accessibleAccounts(req.ctx);
-  res.json({ accounts: accounts.map(publicAccount), limit: db.effectiveLimits(req.ctx.publisher).xAccounts, mode });
+  res.json({ accounts: accounts.map(publicAccount), limit: db.effectiveLimits(req.ctx.publisher).xAccounts, mode, canToggleStatus: req.ctx.role !== 'subadmin' });
 }));
 
 function readAccountFields(body, { requireAll }) {
@@ -140,8 +144,8 @@ router.post('/accounts', ACCOUNTS, wrap(async (req, res) => {
   if (existing.length >= max) return res.status(403).json({ error: `This workspace is limited to ${max} X account${max === 1 ? '' : 's'}.` });
   const { out, error } = readAccountFields(req.body || {}, { requireAll: true });
   if (error) return res.status(400).json({ error });
-  const account = await db.createAccount({ publisherId: pub.id, ...out });
-  await db.audit({ type: 'account.added', publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
+  const account = await db.createAccount({ publisherId: pub.id, ...out, sub: isSub(req.ctx) });
+  await db.audit({ sub: isSub(req.ctx), type: 'account.added', publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
   res.json({ success: true, account: publicAccount(account) });
 }));
 
@@ -157,9 +161,10 @@ router.patch('/accounts/:id', ACCOUNTS, wrap(async (req, res) => {
   }
   const { out, error } = readAccountFields(mode === 'session' ? { cookie: body.cookie } : body, { requireAll: false });
   if (error) return res.status(400).json({ error });
-  if (mode === 'full' && (body.status === 'active' || body.status === 'disabled')) out.status = body.status;
+  // Suspending / re-enabling an X account is not allowed for subadmins (only owners and the super admin).
+  if (mode === 'full' && req.ctx.role !== 'subadmin' && (body.status === 'active' || body.status === 'disabled')) out.status = body.status;
   const next = await db.updateAccount(account.id, out);
-  if (out.cookieEnc) await db.audit({ type: 'account.session_updated', publisherId: req.ctx.publisher.id, publisherName: req.ctx.publisher.name, actor: req.ctx.user.name, detail: account.label });
+  if (out.cookieEnc) await db.audit({ sub: isSub(req.ctx), type: 'account.session_updated', publisherId: req.ctx.publisher.id, publisherName: req.ctx.publisher.name, actor: req.ctx.user.name, detail: account.label });
   res.json({ success: true, account: publicAccount(next) });
 }));
 
@@ -173,7 +178,7 @@ router.delete('/accounts/:id', ACCOUNTS, wrap(async (req, res) => {
   const members = await db.listUsers({ publisherId: pub.id });
   await Promise.all(members.filter((m) => (m.accountIds || []).includes(account.id))
     .map((m) => db.updateUser(m.id, { accountIds: m.accountIds.filter((x) => x !== account.id) })));
-  await db.audit({ type: 'account.removed', publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
+  await db.audit({ sub: isSub(req.ctx), type: 'account.removed', publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
   res.json({ success: true });
 }));
 
@@ -331,12 +336,13 @@ async function processVideo({ req, res, account, clientId, rawPath, displayName,
     }
     const layout = chooseLayout(info);   // 16:9 for landscape videos, 1:1 for square / portrait ones
 
-    await conversions.run(async () => {
+    const lane = isSub(req.ctx) ? subConversions : conversions;   // separate lanes: subadmin batches never delay regular users
+    await lane.run(async () => {
       if (left() < 60000) throw new Error(TOO_SLOW);
       sendProgress(clientId, `Converting to a ${layout.key} card (0%)`, 25);
       await convertToCard(rawPath, cardPath, {
         layout,
-        threads: conversions.threadsFor(),
+        threads: lane.threadsFor(),
         timeoutMs: left() - 45000,   // leave ~45s for the thumbnail + the upload to X
         onProgress: (pct) => sendProgress(clientId, `Converting to a ${layout.key} card (${Math.round(pct)}%)`, scale(pct, 25, 58))
       });
@@ -445,8 +451,8 @@ router.post('/publish', CAN_POST, wrap(async (req, res) => {
   };
   const log = async (entry, type) => {
     try {
-      await db.addPost(pub.id, entry);
-      await db.audit({ type, publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
+      await db.addPost(pub.id, entry, { sub: isSub(req.ctx) });
+      await db.audit({ sub: isSub(req.ctx), type, publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
     } catch (err) { console.warn('[History] Could not record post attempt:', err.message); }
   };
 
@@ -466,15 +472,15 @@ router.post('/publish', CAN_POST, wrap(async (req, res) => {
 }));
 
 /* ================= post history ================= */
-router.get('/posts/summary', wrap(async (req, res) => {
+router.get('/posts/summary', NOT_SUBADMIN, wrap(async (req, res) => {
   let tz = parseInt(req.query.tz, 10);
   if (!Number.isFinite(tz) || tz < -840 || tz > 840) tz = 0;
   res.json(await db.getPostSummary(req.ctx.publisher.id, tz, 30, historyScope(req.ctx)));
 }));
-router.get('/posts', wrap(async (req, res) => {
+router.get('/posts', NOT_SUBADMIN, wrap(async (req, res) => {
   res.json({ posts: await db.getPostHistory(req.ctx.publisher.id, historyScope(req.ctx)) });
 }));
-router.delete('/posts/:id', CAN_POST, wrap(async (req, res) => {
+router.delete('/posts/:id', CAN_POST, NOT_SUBADMIN, wrap(async (req, res) => {
   const removed = await db.deletePost(req.ctx.publisher.id, req.params.id, historyScope(req.ctx));
   if (!removed) return res.status(404).json({ error: 'That history entry no longer exists.' });
   res.json({ success: true });
