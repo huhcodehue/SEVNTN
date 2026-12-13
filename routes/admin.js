@@ -107,6 +107,17 @@ router.patch('/publishers/:id', wrap(async (req, res) => {
   res.json({ success: true, publisher: publicPublisher(next) });
 }));
 
+// PERMANENT delete of a publisher with its owner, team, X accounts (+ cookies) and post history. The caller must send the publisher's
+// exact name as confirmation, so a stray request cannot wipe one.
+router.delete('/publishers/:id', wrap(async (req, res) => {
+  const p = await db.getPublisher(req.params.id);
+  if (!p || p.type === 'subadmin') return res.status(404).json({ error: 'Publisher not found.' });
+  if ((req.body || {}).confirmName !== p.name) return res.status(400).json({ error: 'Type the publisher\'s exact name to confirm.' });
+  await db.deleteWorkspace(p.id);
+  await db.audit({ type: 'publisher.deleted', publisherName: p.name, actor: 'Administrator', detail: 'permanently deleted' });
+  res.json({ success: true });
+}));
+
 // Step into a workspace. The session cookie is re-issued with the publisher id; every later request re-checks it.
 router.post('/publishers/:id/open', wrap(async (req, res) => {
   const p = await db.getPublisher(req.params.id);
@@ -130,6 +141,16 @@ router.get('/editors', wrap(async (req, res) => {
     .map((u) => ({ id: u.id, name: u.name, email: u.email, role: u.role, status: u.status, canManageAccounts: db.canManageAccountsOf(u), publisherId: u.publisherId, publisherName: names.get(u.publisherId) || '—' }))
     .sort((a, b) => a.name.localeCompare(b.name));
   res.json({ editors });
+}));
+
+// PERMANENT delete of one editor / viewer. Owners are deleted together with their publisher instead.
+router.delete('/editors/:id', wrap(async (req, res) => {
+  const u = await db.getUser(req.params.id);
+  if (!u || u.role === 'subadmin') return res.status(404).json({ error: 'User not found.' });
+  if (u.role === 'owner') return res.status(400).json({ error: 'This person owns a publisher. Delete the publisher instead.' });
+  await db.deleteUser(u.id);
+  await db.audit({ type: 'user.deleted', publisherId: u.publisherId, actor: 'Administrator', detail: u.name });
+  res.json({ success: true });
 }));
 
 router.post('/editors/:id/password', wrap(async (req, res) => {
@@ -251,6 +272,16 @@ router.patch('/subadmins/:id', wrap(async (req, res) => {
   const next = await db.updatePublisher(p.id, patch);
   await db.audit({ sub: true, type: 'subadmin.updated', publisherId: p.id, publisherName: next.name, actor: 'Administrator', detail: patch.status || 'settings changed' });
   res.json({ success: true, subadmin: publicPublisher(next) });
+}));
+
+// PERMANENT delete of a subadmin with their X accounts (+ cookies) and post history. Needs the exact name as confirmation.
+router.delete('/subadmins/:id', wrap(async (req, res) => {
+  const p = await getSub(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Subadmin not found.' });
+  if ((req.body || {}).confirmName !== p.name) return res.status(400).json({ error: 'Type the subadmin\'s exact name to confirm.' });
+  await db.deleteWorkspace(p.id);
+  await db.audit({ sub: true, type: 'subadmin.deleted', publisherName: p.name, actor: 'Administrator', detail: 'permanently deleted' });
+  res.json({ success: true });
 }));
 
 router.post('/subadmins/:id/password', wrap(async (req, res) => {
