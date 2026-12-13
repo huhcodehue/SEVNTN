@@ -164,14 +164,6 @@ class TwitterClient {
 
   /** One Ads-site call using the web session. JSON body for POST. */
   async _adsCall(method, url, body, label) {
-    {
-      const h = this._adsHeaders(body !== undefined);
-      const mask = (s) => `${String(s).slice(0, 6)}…${String(s).slice(-4)} (len ${String(s).length})`;
-      console.log('[AdsDebug]', method, url);
-      console.log('[AdsDebug] bearer      :', mask(h.Authorization.replace(/^Bearer\s+/, '')));
-      console.log('[AdsDebug] x-csrf-token:', mask(h['x-csrf-token']));
-      console.log('[AdsDebug] cookie      :', h.Cookie.split(';').map((c) => c.trim()).filter(Boolean).map((c) => { const [k, ...v] = c.split('='); return `${k}=${mask(v.join('='))}`; }).join(' | '));
-    }
     try {
       const res = await axios.request({
         method,
@@ -425,6 +417,42 @@ class TwitterClient {
   }
 
   /** Create the Video Website Card exactly as the Ads site does (JSON components). Returns { card_uri }. */
+  /**
+   * One page of the account's Ads Media Library (videos only), straight from X. Returns raw objects + the cursor for the next page.
+   * `q` and the category filter are optional on X's side: if X rejects them (HTTP 400) we retry with the plain list and say
+   * so (qApplied=false), and the caller filters by name itself.
+   */
+  async listMediaLibrary({ count = 40, cursor, q } = {}) {
+    this._requireAds();
+    const path = (withFilters) => {
+      const p = new URLSearchParams({ count: String(Math.min(150, Math.max(1, count))) });
+      if (withFilters) p.set('media_category', process.env.MEDIA_LIBRARY_CATEGORIES || 'AMPLIFY_VIDEO');
+      if (withFilters && q) p.set('q', q);
+      if (cursor) p.set('cursor', cursor);
+      return `/accounts/${this.adsAccountId}/media_library?${p}`;
+    };
+    let res;
+    let qApplied = true;
+    try {
+      res = await this._adsRequest('GET', path(true), undefined, 'Loading the Ads Media Library');
+    } catch (err) {
+      if (err.status !== 400) throw err;
+      qApplied = false;
+      res = await this._adsRequest('GET', path(false), undefined, 'Loading the Ads Media Library');
+    }
+    return { items: Array.isArray(res?.data) ? res.data : [], nextCursor: res?.next_cursor || null, qApplied };
+  }
+
+  /** A single Media Library object (e.g. "13_1234567890"). Throws with err.status 404 when it no longer exists. */
+  async getLibraryItem(mediaKey) {
+    this._requireAds();
+    const res = await this._adsRequest(
+      'GET', `/accounts/${this.adsAccountId}/media_library/${encodeURIComponent(mediaKey)}`, undefined,
+      'Checking the video in the Ads Media Library'
+    );
+    return res?.data || null;
+  }
+
   async createVideoWebsiteCard(mediaId, headline, websiteUrl) {
     this._requireAds();
     const body = {
