@@ -350,31 +350,54 @@ class TwitterClient {
     );
 
     const mediaId = initRes.data.media_id_string;
+
+    // 4 MB pieces, several in flight at once (UPLOAD_CONCURRENCY, default 4; set 1 for strictly one at a time).
+    // Each piece is retried on network errors / 5xx / 429; auth errors (401/403) fail immediately.
+    const FormData = require('form-data');
     const chunkSize = 4 * 1024 * 1024;
-    const fd = fs.openSync(filePath, 'r');
-    let segmentIndex = 0;
+    const chunks = Math.ceil(totalBytes / chunkSize);
+    const concurrency = Math.max(1, Math.min(8, parseInt(process.env.UPLOAD_CONCURRENCY, 10) || 4));
+    const handle = await fs.promises.open(filePath, 'r');
+    let nextChunk = 0;
     let bytesUploaded = 0;
-    const buffer = Buffer.alloc(chunkSize);
+    let failed = false;
 
-    while (bytesUploaded < totalBytes) {
-      const bytesRead = fs.readSync(fd, buffer, 0, chunkSize, null);
-      const chunk = Buffer.from(buffer.subarray(0, bytesRead));
-
-      const form = new (require('form-data'))();
-      form.append('command', 'APPEND');
-      form.append('media_id', mediaId);
-      form.append('segment_index', segmentIndex.toString());
-      form.append('media', chunk, { filename: 'video.mp4', contentType: 'application/octet-stream' });
-
-      await axios.post('https://upload.twitter.com/1.1/media/upload.json', form, {
-        headers: { ...this.defaultHeaders, ...form.getHeaders() }
-      });
-
-      segmentIndex++;
-      bytesUploaded += bytesRead;
+    const sendChunk = async (index) => {
+      const length = Math.min(chunkSize, totalBytes - index * chunkSize);
+      const data = Buffer.alloc(length);
+      await handle.read(data, 0, length, index * chunkSize);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const form = new FormData();
+          form.append('command', 'APPEND');
+          form.append('media_id', mediaId);
+          form.append('segment_index', String(index));
+          form.append('media', data, { filename: 'video.mp4', contentType: 'application/octet-stream' });
+          await axios.post('https://upload.twitter.com/1.1/media/upload.json', form, {
+            headers: { ...this.defaultHeaders, ...form.getHeaders() }, maxBodyLength: Infinity, timeout: 120000
+          });
+          break;
+        } catch (err) {
+          const status = err.response && err.response.status;
+          if (attempt >= 3 || (status && status !== 429 && status < 500)) throw err;
+          await new Promise((r) => setTimeout(r, 500 * attempt));
+        }
+      }
+      bytesUploaded += length;
       if (onProgress) onProgress(Math.min(99, Math.round((bytesUploaded / totalBytes) * 100)));
+    };
+    const worker = async () => {
+      while (!failed) {
+        const index = nextChunk++;
+        if (index >= chunks) return;
+        try { await sendChunk(index); } catch (err) { failed = true; throw err; }
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(concurrency, chunks) }, worker));
+    } finally {
+      await handle.close().catch(() => {});
     }
-    fs.closeSync(fd);
 
     const finalizeRes = await axios.post(
       'https://upload.twitter.com/1.1/media/upload.json',
@@ -391,7 +414,9 @@ class TwitterClient {
       });
       processingInfo = statusRes.data.processing_info;
       if (processingInfo && processingInfo.state === 'failed') {
-        throw new Error(processingInfo.error?.message || 'X failed to process video.');
+        const e = new Error(processingInfo.error?.message || 'X failed to process video.');
+        e.processingFailed = true;   // X took the bytes but could not use the video (the caller may convert it and retry)
+        throw e;
       }
     }
     return mediaId;
