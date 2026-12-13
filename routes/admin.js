@@ -173,7 +173,7 @@ router.patch('/editors/:id', wrap(async (req, res) => {
    A subadmin can post and add X accounts / cookies, but cannot see history, add team members or suspend accounts. Only you see everything. */
 const publicSubAccount = (a) => ({
   id: a.id, label: a.label, username: a.username, adsAccountId: a.adsAccountId,
-  hasSession: !!a.cookieEnc, status: a.status, createdAt: a.createdAt, sessionUpdatedAt: a.sessionUpdatedAt
+  hasSession: !!a.cookieEnc, sessionState: a.sessionState || 'unknown', status: a.status, createdAt: a.createdAt, sessionUpdatedAt: a.sessionUpdatedAt
 });
 async function getSub(id) {
   const p = await db.getPublisher(id);
