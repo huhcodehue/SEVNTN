@@ -205,7 +205,7 @@ document.addEventListener('DOMContentLoaded', () => {
         .forEach((a) => {
           const o = document.createElement('option');
           o.value = a.id;
-          o.textContent = `${a.label} · ${a.adsAccountId}${a.hasSession ? '' : ' (no posting session)'}`;
+          o.textContent = `${a.label} · ${a.adsAccountId}${!a.hasSession ? ' (no posting session)' : a.sessionState === 'rejected' ? ' (session rejected: update cookies)' : ''}`;
           accountSelect.appendChild(o);
         });
       accountSelect.value = currentAccountId;

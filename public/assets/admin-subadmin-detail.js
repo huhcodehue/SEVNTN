@@ -38,7 +38,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const tr = el('tr');
       tr.dataset.search = [a.label, a.username, a.adsAccountId].filter(Boolean).join(' ').toLowerCase();
       const name = el('td'); name.append(el('strong', null, a.label), el('small', null, a.username ? `@${a.username}` : ''));
-      const sess = el('td'); sess.append(el('span', `pill ${a.hasSession ? 'active' : 'suspended'}`, a.hasSession ? 'Saved' : 'Missing'));
+      const sess = el('td'); sess.append(el('span', `pill ${a.hasSession && a.sessionState !== 'rejected' ? 'active' : 'suspended'}`, !a.hasSession ? 'Missing' : a.sessionState === 'rejected' ? 'Rejected' : a.sessionState === 'ok' ? 'Working' : 'Saved'));
       const st = el('td'); st.append(el('span', `pill ${a.status}`, a.status));
       tr.append(name, el('td', null, a.adsAccountId), sess, st, el('td', null, formatDate(a.createdAt)));
       return tr;

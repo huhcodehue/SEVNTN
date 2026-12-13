@@ -78,7 +78,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const info = el('div');
     info.append(
       el('strong', null, a.label),
-      el('small', null, [a.username ? `@${a.username}` : '', `Ads ${a.adsAccountId}`, a.hasSession ? 'Posting session saved' : 'No posting session', a.status === 'disabled' ? 'Disabled' : ''].filter(Boolean).join(' · '))
+      el('small', null, [a.username ? `@${a.username}` : '', `Ads ${a.adsAccountId}`, !a.hasSession ? 'No posting session' : a.sessionState === 'rejected' ? 'SESSION REJECTED by X: update the cookies' : a.sessionState === 'ok' ? 'Session working' : 'Posting session saved', a.status === 'disabled' ? 'Disabled' : ''].filter(Boolean).join(' · '))
     );
     const actions = el('div', 'row-actions');
     const sess = el('button', 'text-button', a.hasSession ? 'Update session' : 'Add session');
