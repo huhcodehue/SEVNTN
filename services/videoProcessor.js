@@ -69,6 +69,7 @@ function convertToCard(inputPath, outputPath, opts = {}) {
     let timer = null;
     let timedOut = false;
     const cmd = ffmpeg(inputPath)
+      .inputOptions([`-threads ${opts.threads || 0}`])   // decode on several cores as well as encode
       .outputOptions([
         `-vf scale=${W}:${H}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=${W}:${H}:(${W}-iw)/2:(${H}-ih)/2:black,setsar=1`,
         '-c:v libx264',
