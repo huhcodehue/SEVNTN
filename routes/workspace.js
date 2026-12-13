@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { TMP_DIR, downloadVideo, probeVideo, convertToCard, generateThumbnail } = require('../services/videoProcessor');
 const { chooseLayout, describe: describeLayout, MAX_SECONDS, MAX_OUTPUT_BYTES } = require('../services/videoLayout');
 const { conversions, subConversions } = require('../services/queue');
+const { describeItem } = require('../services/mediaLibrary');
 const TwitterClient = require('../services/twitterClient');
 const db = require('../services/db');
 const auth = require('../services/auth');
@@ -301,10 +302,26 @@ router.get('/upload-progress/:id', wrap(async (req, res) => {
 }));
 
 /* ================= media library (per X account) ================= */
+// The library is read from X itself (the Ads Media Library of the selected account), page by page, so it always matches what
+// really exists there: videos uploaded elsewhere show up, deleted ones disappear, and unusable ones are flagged with a reason.
 router.get('/media', wrap(async (req, res) => {
   const account = await resolveAccount(req, res, req.query.accountId);
   if (!account) return;
-  res.json(await db.listMedia(account.id));
+  let client;
+  try { client = clientFor(account); } catch (err) { return res.status(400).json({ error: err.message }); }
+
+  const q = String(req.query.q || '').trim().slice(0, 100);
+  const cursor = String(req.query.cursor || '').slice(0, 300) || undefined;
+  const count = Math.min(100, Math.max(1, parseInt(req.query.count, 10) || 40));
+  try {
+    const { items, nextCursor, qApplied } = await client.listMediaLibrary({ count, cursor, q });
+    let list = items.filter((r) => !r.deleted && (r.media_type || 'VIDEO') === 'VIDEO').map(describeItem);
+    if (q && !qApplied) list = list.filter((m) => `${m.name} ${m.mediaKey}`.toLowerCase().includes(q.toLowerCase()));
+    return res.json({ items: list, nextCursor, source: 'x' });
+  } catch (err) {
+    console.warn('[MediaLibrary] list failed:', err.message);
+    return res.status(502).json({ error: `Could not load the Ads Media Library from X. ${err.message}` });
+  }
 }));
 
 // ---- Limits that depend on where this runs ----
@@ -360,19 +377,22 @@ async function processVideo({ req, res, account, clientId, rawPath, displayName,
     });
     sendProgress(clientId, 'X is processing the video', 94);
     sendProgress(clientId, 'Adding video to the Ads Media Library', 97);
-    await client.addToAdsMediaLibrary(mediaId, displayName);
+    const added = await client.addToAdsMediaLibrary(mediaId, displayName);
+    const libraryWarning = added && added.ok === false ? `Uploaded, but X did not confirm adding it to the Ads Media Library: ${added.error}` : '';
     sendProgress(clientId, 'Video added to the Ads Media Library and selected', 100);
 
+    // Not stored in our database any more (X is the source of truth). The thumbnail only travels back to this browser
+    // so the new video can be selected immediately; the library list shows X's own poster image afterwards.
     const record = {
-      id: db.genId('m'), mediaId, name: displayName,
+      mediaKey: `13_${mediaId}`, mediaId, name: displayName,
       thumbnail: `data:image/jpeg;base64,${fs.readFileSync(thumbPath).toString('base64')}`,
       meta: describeLayout(layout), shape: layout.key,
+      validation: { selectable: true, reason: '', warning: '', ratio: layout.key },
       accountId: account.id, by: req.ctx.user.name, createdAt: new Date().toISOString()
     };
-    await db.addMedia(account.id, record);
     unlinkAll(temp);
     await endProgress(clientId);
-    return res.json({ success: true, media: record });
+    return res.json({ success: true, media: record, warning: libraryWarning || undefined });
   } catch (err) {
     unlinkAll(temp);
     await endProgress(clientId);
@@ -444,6 +464,17 @@ router.post('/publish', CAN_POST, wrap(async (req, res) => {
 
   let client;
   try { client = clientFor(account); } catch (err) { return res.status(400).json({ error: err.message }); }
+
+  // The chosen video must still exist on X and be a usable shape. A video deleted from the library or with the wrong ratio
+  // would only fail later with a confusing card error, so say it plainly now. Network / rate-limit hiccups here never block a post.
+  if (!/^\d{5,25}$/.test(String(mediaId))) return res.status(400).json({ error: 'Choose a video from the library.' });
+  try {
+    const raw = await client.getLibraryItem(`13_${mediaId}`);
+    const check = raw && describeItem(raw).validation;
+    if (check && !check.selectable) return res.status(400).json({ error: `This video can't be used: ${check.reason}.` });
+  } catch (err) {
+    if (err.status === 404) return res.status(400).json({ error: 'That video is no longer in this account\'s Ads Media Library. Refresh the library and choose another.' });
+  }
 
   const base = {
     headline, postText, websiteUrl: String(websiteUrl).trim(), mediaId,
