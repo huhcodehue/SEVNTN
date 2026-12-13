@@ -3,6 +3,7 @@
   let toastTimer = null;
 
   function initShell() {
+    eyeify(document);   // every password / cookie field gets a show-hide eye
     const open = () => document.body.classList.add('nav-open');
     const close = () => document.body.classList.remove('nav-open');
     const t = document.getElementById('menuToggle');
@@ -136,6 +137,7 @@
     backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
     document.addEventListener('keydown', onKey);
     document.body.appendChild(backdrop);
+    eyeify(modal);   // password / cookie fields inside dialogs get the eye too
     return close;
   }
 
@@ -150,5 +152,90 @@
     openModal(title, [el('p', null, intro), box, copy], [{ label: 'Done', kind: 'primary', onClick: (close) => close() }]);
   }
 
-  window.Bluebee = Object.assign(window.Bluebee || {}, { initShell, showToast, api, apiJson, formatDate, el, buildPostItem, liveFilter, openModal, showSecret });
+  /* ---------- eye toggle for password-type fields (passwords and the X cookies) ---------- */
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function eyeIcon(open) {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    [['viewBox', '0 0 24 24'], ['width', '18'], ['height', '18'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '2'],
+      ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']].forEach(([k, v]) => svg.setAttribute(k, v));
+    const add = (tag, attrs) => { const n = document.createElementNS(SVG_NS, tag); Object.entries(attrs).forEach(([k, v]) => n.setAttribute(k, v)); svg.appendChild(n); };
+    if (open) {
+      add('path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z' });
+      add('circle', { cx: '12', cy: '12', r: '3' });
+    } else {
+      add('path', { d: 'M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 4.06-5.06' });
+      add('path', { d: 'M9.9 4.24A10.4 10.4 0 0 1 12 5c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19' });
+      add('path', { d: 'M1 1l22 22' });
+    }
+    return svg;
+  }
+
+  function addEyeToggle(input) {
+    if (!input || input.dataset.eye === '1' || input.type !== 'password') return;
+    input.dataset.eye = '1';
+    const wrap = el('span', 'pw-wrap');
+    const cs = getComputedStyle(input);
+    wrap.style.marginTop = cs.marginTop;        // the field's own spacing moves to the wrapper so the eye stays centred on the input
+    wrap.style.marginBottom = cs.marginBottom;
+    input.style.margin = '0';
+    input.before(wrap);
+    wrap.appendChild(input);
+
+    const btn = el('button', 'pw-eye');
+    btn.type = 'button';
+    let visible = false;
+    const paint = () => {
+      btn.replaceChildren(eyeIcon(!visible));   // eye = "click to show", slashed eye = "click to hide"
+      btn.setAttribute('aria-label', visible ? 'Hide' : 'Show');
+      btn.setAttribute('aria-pressed', String(visible));
+      btn.title = visible ? 'Hide' : 'Show';
+    };
+    btn.addEventListener('click', () => {
+      visible = !visible;
+      input.type = visible ? 'text' : 'password';
+      paint();
+      input.focus({ preventScroll: true });
+    });
+    paint();
+    wrap.appendChild(btn);
+    if (input.form) input.form.addEventListener('reset', () => { visible = false; input.type = 'password'; paint(); });
+  }
+  const eyeify = (root = document) => root.querySelectorAll('input[type=password]').forEach(addEyeToggle);
+
+  /* ---------- confirmation dialogs for permanent deletes ---------- */
+  // Plain confirm. onConfirm may be async; throwing keeps the dialog open and shows the error.
+  function confirmAction({ title, message, button = 'Delete', onConfirm }) {
+    openModal(title, [el('p', null, message)], [
+      { label: 'Cancel', onClick: (close) => close() },
+      {
+        label: button, kind: 'danger',
+        onClick: async (close, btn) => {
+          btn.disabled = true;
+          try { await onConfirm(); close(); } catch (err) { btn.disabled = false; showToast(err.message, true); }
+        }
+      }
+    ]);
+  }
+  // Big deletes: the person must type the exact name first.
+  function confirmTyped({ title, message, expected, button = 'Delete permanently', onConfirm }) {
+    const input = el('input');
+    input.autocomplete = 'off';
+    input.spellcheck = false;
+    input.placeholder = expected;
+    const label = el('label', null, `Type “${expected}” to confirm`);
+    label.appendChild(input);
+    openModal(title, [el('p', null, message), label], [
+      { label: 'Cancel', onClick: (close) => close() },
+      {
+        label: button, kind: 'danger',
+        onClick: async (close, btn) => {
+          if (input.value.trim() !== expected) return showToast('That does not match the name.', true);
+          btn.disabled = true;
+          try { await onConfirm(); close(); } catch (err) { btn.disabled = false; showToast(err.message, true); }
+        }
+      }
+    ]);
+  }
+
+  window.Bluebee = Object.assign(window.Bluebee || {}, { addEyeToggle, eyeify, confirmAction, confirmTyped, initShell, showToast, api, apiJson, formatDate, el, buildPostItem, liveFilter, openModal, showSecret });
 })();

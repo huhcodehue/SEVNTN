@@ -74,13 +74,13 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function removeMember(m) {
-    openModal('Remove this member?', [el('p', null, `${m.name} will no longer be able to sign in. Posts they made stay in the history.`)], [
+    openModal('Delete this member?', [el('p', null, `${m.name} will be permanently deleted and can no longer sign in. Posts they made stay in the history. This cannot be undone.`)], [
       { label: 'Cancel', onClick: (close) => close() },
       {
-        label: 'Remove', kind: 'danger',
+        label: 'Delete permanently', kind: 'danger',
         onClick: async (close, btn) => {
           btn.disabled = true;
-          try { await apiJson(`/api/team/${encodeURIComponent(m.id)}`, 'DELETE'); close(); showToast('Member removed'); load(); }
+          try { await apiJson(`/api/team/${encodeURIComponent(m.id)}`, 'DELETE'); close(); showToast('Member deleted'); load(); }
           catch (err) { btn.disabled = false; showToast(err.message, true); }
         }
       }
@@ -98,7 +98,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (m.role !== 'owner') {
       const actions = el('div', 'row-actions');
       const edit = el('button', 'text-button', 'Edit'); edit.type = 'button'; edit.addEventListener('click', () => editMember(m));
-      const rm = el('button', 'text-button muted', 'Remove'); rm.type = 'button'; rm.addEventListener('click', () => removeMember(m));
+      const rm = el('button', 'text-button danger', 'Delete'); rm.type = 'button'; rm.addEventListener('click', () => removeMember(m));
       actions.append(edit, rm);
       act.append(actions);
     }

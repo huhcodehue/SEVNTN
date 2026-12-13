@@ -1,5 +1,5 @@
 document.addEventListener('DOMContentLoaded', () => {
-  const { api, apiJson, el, initShell, showToast, showSecret, liveFilter } = window.Bluebee;
+  const { api, apiJson, el, initShell, showToast, showSecret, liveFilter, confirmTyped } = window.Bluebee;
   initShell();
 
   const form = document.getElementById('publisherForm');
@@ -39,7 +39,19 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     const edit = el('a', 'text-button', 'Edit');
     edit.href = `/admin-publisher-edit.html?id=${encodeURIComponent(p.id)}`;
-    actions.append(open, edit);
+    const del = el('button', 'text-button danger', 'Delete');
+    del.type = 'button';
+    del.addEventListener('click', () => confirmTyped({
+      title: `Delete ${p.name}?`,
+      message: 'This permanently deletes the publisher, its owner and team, all of its X accounts and saved cookies, and all of its post history. It cannot be undone.',
+      expected: p.name,
+      onConfirm: async () => {
+        await apiJson(`/api/admin/publishers/${encodeURIComponent(p.id)}`, 'DELETE', { confirmName: p.name });
+        showToast(`${p.name} deleted`);
+        load();
+      }
+    }));
+    actions.append(open, edit, del);
     const actTd = el('td');
     actTd.append(actions);
 

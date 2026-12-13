@@ -1,5 +1,5 @@
 document.addEventListener('DOMContentLoaded', () => {
-  const { api, apiJson, el, initShell, showToast, showSecret, liveFilter, openModal } = window.Bluebee;
+  const { api, apiJson, el, initShell, showToast, showSecret, liveFilter, openModal, confirmAction } = window.Bluebee;
   initShell();
 
   const rowsEl = document.getElementById('editorRows');
@@ -94,6 +94,21 @@ document.addEventListener('DOMContentLoaded', () => {
       toggle.disabled = false;
     });
     actions.append(reset, toggle);
+    if (p.role !== 'owner') {   // owners go together with their publisher (Publishers page)
+      const del = el('button', 'text-button danger', 'Delete');
+      del.type = 'button';
+      del.addEventListener('click', () => confirmAction({
+        title: `Delete ${p.name}?`,
+        message: `${p.name} (${p.email}) will be permanently deleted and can no longer sign in. Posts they made stay in the history. This cannot be undone.`,
+        button: 'Delete permanently',
+        onConfirm: async () => {
+          await apiJson(`/api/admin/editors/${encodeURIComponent(p.id)}`, 'DELETE');
+          showToast(`${p.name} deleted`);
+          load();
+        }
+      }));
+      actions.append(del);
+    }
     const act = el('td'); act.append(actions);
     tr.append(who, ws, role, acc, st, act);
     return tr;

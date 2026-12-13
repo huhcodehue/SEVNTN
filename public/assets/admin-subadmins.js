@@ -1,5 +1,5 @@
 document.addEventListener('DOMContentLoaded', () => {
-  const { api, apiJson, el, initShell, showToast, showSecret, liveFilter, formatDate, openModal } = window.Bluebee;
+  const { api, apiJson, el, initShell, showToast, showSecret, liveFilter, formatDate, openModal, confirmTyped } = window.Bluebee;
   initShell();
 
   const fmt = (n) => Number(n || 0).toLocaleString('en-US');
@@ -73,7 +73,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const pw = el('button', 'text-button muted', 'Password');
     pw.type = 'button';
     pw.addEventListener('click', () => resetPassword(p));
-    actions.append(view, toggle, pw);
+    const del = el('button', 'text-button danger', 'Delete');
+    del.type = 'button';
+    del.addEventListener('click', () => confirmTyped({
+      title: `Delete ${p.name}?`,
+      message: 'This permanently deletes the subadmin, all of their X accounts and saved cookies, and all of their post history. It cannot be undone.',
+      expected: p.name,
+      onConfirm: async () => {
+        await apiJson(`/api/admin/subadmins/${encodeURIComponent(p.id)}`, 'DELETE', { confirmName: p.name });
+        showToast(`${p.name} deleted`);
+        load();
+      }
+    }));
+    actions.append(view, toggle, pw, del);
     const act = el('td'); act.append(actions);
     tr.append(who, accts, posts, st, act);
     return tr;
