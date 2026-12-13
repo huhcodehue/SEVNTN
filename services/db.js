@@ -162,6 +162,23 @@ async function getPublisherUsage(id) {
   return { team: Number(team) || 0, accounts: Number(accounts) || 0, posts: Number(total) || 0, monthPosts: Number(month) || 0 };
 }
 
+// Permanently deletes a publisher OR subadmin workspace with everything in it: its users, X accounts (and their saved cookies),
+// media keys, post history and counters. Cannot be undone.
+async function deleteWorkspace(id) {
+  const p = await getPublisher(id);
+  if (!p) return false;
+  const [userIds, acctIds] = await kv.pipeline([['SMEMBERS', K.usersByPub(id)], ['SMEMBERS', K.acctsByPub(id)]]);
+  const inBatches = async (list, fn) => { for (let i = 0; i < list.length; i += 20) await Promise.all(list.slice(i, i + 20).map(fn)); };
+  await inBatches(userIds, (uid) => deleteUser(uid));
+  await inBatches(acctIds, (aid) => deleteAccount(aid));
+  await kv.pipeline([
+    ['DEL', K.posts(id)], ['DEL', K.usersByPub(id)], ['DEL', K.acctsByPub(id)],
+    ['DEL', K.cnt(`pub:${id}:total`)], ['DEL', K.cnt(`pub:${id}:m:${monthKey()}`)],
+    ['DEL', K.slug(p.slug)], ['DEL', K.pub(id)], ['SREM', K.pubs, id], ['SREM', K.subs, id]
+  ]);
+  return true;
+}
+
 /* ================= X accounts ================= */
 async function createAccount({ publisherId, label, username, adsAccountId, cookieEnc, sub }) {
   const rec = {
@@ -348,7 +365,7 @@ async function getProgress(id) { return parse(await kv.cmd('GET', progressKey(id
 module.exports = {
   genId, normEmail, effectiveLimits, defaultLimits,
   canManageAccountsOf, createUser, getUser, getUserByEmail, updateUser, deleteUser, listUsers,
-  createPublisher, getPublisher, updatePublisher, listPublishers, listPublishersWithUsage, getPublisherUsage, listSubadmins, listSubadminsWithUsage,
+  deleteWorkspace, createPublisher, getPublisher, updatePublisher, listPublishers, listPublishersWithUsage, getPublisherUsage, listSubadmins, listSubadminsWithUsage,
   createAccount, getAccount, updateAccount, deleteAccount, listAccounts,
   addMedia, listMedia,
   addPost, getPostPage, getPostHistory, getPostSummary, deletePost, clearPostHistory, getMonthlyPostCount,
