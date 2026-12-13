@@ -56,4 +56,11 @@ const subShare = (() => {
 })();
 const conversions = new Queue(Math.max(1, total - subShare));   // regular publishers + editors
 const subConversions = new Queue(subShare);                     // subadmins
-module.exports = { Queue, conversions, subConversions, defaultLimit };
+// CPU threads for a conversion that is just starting: split the cores between everything running in either lane.
+// A lone job gets up to 12 threads (it used to be capped at 4), many jobs get fewer each, so the server is always fully used.
+function threadsNow(cpus = os.cpus().length) {
+  const running = Math.max(1, conversions.active + subConversions.active);
+  return Math.max(1, Math.min(12, Math.floor(cpus / running)));
+}
+
+module.exports = { Queue, conversions, subConversions, defaultLimit, threadsNow };
