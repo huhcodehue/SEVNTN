@@ -11,8 +11,8 @@ const fs = require('fs');
 const crypto = require('crypto');
 
 const { TMP_DIR, downloadVideo, probeVideo, convertToCard, generateThumbnail } = require('../services/videoProcessor');
-const { chooseLayout, describe: describeLayout, MAX_SECONDS, MAX_OUTPUT_BYTES } = require('../services/videoLayout');
-const { conversions, subConversions } = require('../services/queue');
+const { chooseLayout, canPassThrough, describe: describeLayout, MAX_SECONDS, MAX_OUTPUT_BYTES } = require('../services/videoLayout');
+const { conversions, subConversions, threadsNow } = require('../services/queue');
 const { describeItem } = require('../services/mediaLibrary');
 const TwitterClient = require('../services/twitterClient');
 const db = require('../services/db');
@@ -367,28 +367,52 @@ async function processVideo({ req, res, account, clientId, rawPath, displayName,
     }
     const layout = chooseLayout(info);   // 16:9 for landscape videos, 1:1 for square / portrait ones
 
-    const lane = isSub(req.ctx) ? subConversions : conversions;   // separate lanes: subadmin batches never delay regular users
-    await lane.run(async () => {
-      if (left() < 60000) throw new Error(TOO_SLOW);
-      sendProgress(clientId, `Converting to a ${layout.key} card (0%)`, 25);
-      await convertToCard(rawPath, cardPath, {
-        layout,
-        threads: lane.threadsFor(),
-        timeoutMs: left() - 45000,   // leave ~45s for the thumbnail + the upload to X
-        onProgress: (pct) => sendProgress(clientId, `Converting to a ${layout.key} card (${Math.round(pct)}%)`, scale(pct, 25, 58))
-      });
-    }, (ahead) => sendProgress(clientId, `Waiting for a free converter (${ahead} ahead of you)`, 25));
+    // Re-encoding is by far the slowest step. If the file already IS a correct card video (H.264 + AAC, exactly 16:9 or 1:1, a size
+    // that works) it is uploaded as it is. Anything else is converted, in the lane for this kind of user.
+    const originalBytes = fs.statSync(rawPath).size;
+    let fastPath = process.env.DISABLE_FAST_PATH !== '1' && canPassThrough(info, layout, originalBytes);   // DISABLE_FAST_PATH=1 turns the skip off
+    let uploadPath = fastPath ? rawPath : cardPath;
 
-    if (fs.statSync(cardPath).size > MAX_OUTPUT_BYTES) throw new Error('The converted video is over X\'s 500 MB limit. Try a shorter video.');
-    await generateThumbnail(cardPath, thumbPath);
+    const convert = async () => {
+      const lane = isSub(req.ctx) ? subConversions : conversions;   // separate lanes: subadmin batches never delay regular users
+      await lane.run(async () => {
+        if (left() < 60000) throw new Error(TOO_SLOW);
+        sendProgress(clientId, `Converting to a ${layout.key} card (0%)`, 25);
+        await convertToCard(rawPath, cardPath, {
+          layout,
+          threads: threadsNow(),
+          timeoutMs: left() - 45000,   // leave ~45s for the thumbnail + the upload to X
+          onProgress: (pct) => sendProgress(clientId, `Converting to a ${layout.key} card (${Math.round(pct)}%)`, scale(pct, 25, 58))
+        });
+      }, (ahead) => sendProgress(clientId, `Waiting for a free converter (${ahead} ahead of you)`, 25));
+      if (fs.statSync(cardPath).size > MAX_OUTPUT_BYTES) throw new Error('The converted video is over X\'s 500 MB limit. Try a shorter video.');
+      uploadPath = cardPath;
+    };
+
+    if (fastPath) sendProgress(clientId, `Already a ${layout.key} card video: skipping conversion`, 58);
+    else await convert();
+
+    await generateThumbnail(uploadPath, thumbPath);
     if (left() < 25000) throw new Error(TOO_SLOW);
     sendProgress(clientId, 'Video is ready. Starting X upload.', 60);
 
     const client = clientFor(account);
-    const mediaId = await client.uploadMediaChunked(cardPath, (p) => {
+    const sendToX = () => client.uploadMediaChunked(uploadPath, (p) => {
       const overall = scale(p, 60, 92);
       sendProgress(clientId, `Uploading to X (${Math.round(overall)}%)`, overall);
     });
+    let mediaId;
+    try {
+      mediaId = await sendToX();
+    } catch (err) {
+      // X took the original file but could not use it: convert it properly and send that instead (once).
+      if (!(fastPath && err && err.processingFailed)) throw err;
+      fastPath = false;
+      sendProgress(clientId, 'X could not use the original file. Converting it instead', 30);
+      await convert();
+      sendProgress(clientId, 'Video is ready. Starting X upload.', 60);
+      mediaId = await sendToX();
+    }
     sendProgress(clientId, 'X is processing the video', 94);
     sendProgress(clientId, 'Adding video to the Ads Media Library', 97);
     const added = await client.addToAdsMediaLibrary(mediaId, displayName);
@@ -400,7 +424,7 @@ async function processVideo({ req, res, account, clientId, rawPath, displayName,
     const record = {
       mediaKey: `13_${mediaId}`, mediaId, name: displayName,
       thumbnail: `data:image/jpeg;base64,${fs.readFileSync(thumbPath).toString('base64')}`,
-      meta: describeLayout(layout), shape: layout.key,
+      meta: describeLayout(layout), shape: layout.key, fastPath,
       validation: { selectable: true, reason: '', warning: '', ratio: layout.key },
       accountId: account.id, by: req.ctx.user.name, createdAt: new Date().toISOString()
     };
