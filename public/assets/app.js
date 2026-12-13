@@ -2,6 +2,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let accounts = [];            // X accounts this user may post with (from /api/me/accounts)
   let currentAccountId = '';    // the account chosen in the dropdown: uploads, library and publishing all use it
   let mediaList = [];
+  let mediaCursor = null;     // X's cursor for the next page of the media library
+  let mediaRequestId = 0;     // ignores answers that arrive after the account or search changed
   let selectedMediaItem = null;
 
   const postText = document.getElementById('postText');
@@ -237,46 +239,91 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // ---- Media library (per account) ----
-  async function loadMedia() {
+  // ---- Media library: read from X itself (the selected account's Ads Media Library), 40 at a time ----
+  const note = (text) => Object.assign(document.createElement('p'), { className: 'media-status', textContent: text });
+
+  async function loadMedia(reset = true) {
     if (!currentAccountId) return;
     const asking = currentAccountId;
+    const requestId = ++mediaRequestId;
+    if (reset) {
+      mediaCursor = null;
+      mediaList = [];
+      mediaGrid.replaceChildren(note('Loading the media library from X…'));
+      if (loadMoreBtn) loadMoreBtn.hidden = true;
+    }
+    const params = new URLSearchParams({ accountId: asking, count: '40' });
+    const q = mediaSearch ? mediaSearch.value.trim() : '';
+    if (q) params.set('q', q);
+    if (!reset && mediaCursor) params.set('cursor', mediaCursor);
     try {
-      const res = await fetch(`/api/media?accountId=${encodeURIComponent(asking)}`, { cache: 'no-store' });
-      const items = await parseResponse(res);
-      if (asking !== currentAccountId) return;   // the user switched accounts while this was loading
-      mediaList = items;
+      const data = await parseResponse(await fetch(`/api/media?${params}`, { cache: 'no-store' }));
+      if (requestId !== mediaRequestId || asking !== currentAccountId) return;   // stale answer: ignore it
+      const known = new Set(mediaList.map((m) => m.mediaKey));
+      (data.items || []).forEach((m) => { if (!known.has(m.mediaKey)) mediaList.push(m); });
+      mediaCursor = data.nextCursor || null;
       renderMediaGrid();
+      if (loadMoreBtn) loadMoreBtn.hidden = !mediaCursor;
     } catch (err) {
-      console.warn('Could not load the media library:', err.message);
-      showToast(`Could not load the media library. ${err.message}`, true);
+      if (requestId !== mediaRequestId || asking !== currentAccountId) return;
+      mediaGrid.replaceChildren(note(err.message));
+      showToast(err.message, true);
     }
   }
 
   function mediaCard(item) {
+    const v = item.validation || {};
+    const invalid = v.selectable === false;
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `media-card ${selectedMediaItem && selectedMediaItem.mediaId === item.mediaId ? 'selected' : ''}`;
+    btn.className = `media-card ${selectedMediaItem && selectedMediaItem.mediaId === item.mediaId ? 'selected' : ''} ${invalid ? 'invalid' : ''}`;
     btn.disabled = uploading;
+    btn.setAttribute('aria-disabled', invalid ? 'true' : 'false');
+    btn.title = invalid ? `${item.name}: ${v.reason}` : item.name;
 
-    const img = document.createElement('img');
-    img.src = item.thumbnail;
-    img.alt = item.name;
+    const fallback = () => Object.assign(document.createElement('div'), { className: 'media-fallback', textContent: 'VIDEO' });
+    let picture;
+    if (item.thumbnail) {
+      picture = document.createElement('img');
+      picture.src = item.thumbnail;
+      picture.alt = item.name;
+      picture.loading = 'lazy';
+      picture.referrerPolicy = 'no-referrer';          // X's image host refuses some referrers
+      picture.addEventListener('error', () => picture.replaceWith(fallback()));
+    } else {
+      picture = fallback();
+    }
     const play = Object.assign(document.createElement('span'), { className: 'play', textContent: '▶' });
     const meta = Object.assign(document.createElement('span'), { className: 'media-meta' });
     meta.appendChild(Object.assign(document.createElement('strong'), { textContent: item.name }));
-    meta.appendChild(Object.assign(document.createElement('small'), { textContent: item.meta || 'Square · 800x800' }));
-    btn.append(img, play, meta);
+    meta.appendChild(Object.assign(document.createElement('small'), { textContent: item.meta || 'Video' }));
+    btn.append(picture, play, meta);
+    if (v.ratio) btn.appendChild(Object.assign(document.createElement('span'), { className: 'ratio-pill', textContent: v.ratio }));
+    if (invalid) btn.appendChild(Object.assign(document.createElement('span'), { className: 'media-warning', textContent: v.reason || 'Unavailable' }));
+    else if (v.warning) btn.appendChild(Object.assign(document.createElement('span'), { className: 'media-warning soft', textContent: v.warning }));
     btn.addEventListener('click', () => selectMedia(item));
     return btn;
   }
 
   function renderMediaGrid() {
-    const q = mediaSearch ? mediaSearch.value.trim().toLowerCase() : '';
-    mediaGrid.replaceChildren(...mediaList.filter((m) => !q || m.name.toLowerCase().includes(q)).map(mediaCard));
+    if (!mediaList.length) {
+      const q = mediaSearch ? mediaSearch.value.trim() : '';
+      mediaGrid.replaceChildren(note(q ? `No videos match “${q}”.` : 'No videos in this account\'s Ads Media Library yet. Upload one above.'));
+      return;
+    }
+    mediaGrid.replaceChildren(...mediaList.map(mediaCard));
   }
-  if (mediaSearch) mediaSearch.addEventListener('input', renderMediaGrid);
+
+  // Search asks X (Enter or the Search button); "Load more" fetches the next page.
+  const searchBtn = document.getElementById('searchBtn');
+  if (searchBtn) searchBtn.addEventListener('click', () => loadMedia(true));
+  if (mediaSearch) mediaSearch.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); loadMedia(true); } });
+  if (loadMoreBtn) loadMoreBtn.addEventListener('click', () => loadMedia(false));
 
   function selectMedia(item) {
+    if (item.validation && item.validation.selectable === false) {
+      return showToast(`This video can't be used: ${item.validation.reason || 'unavailable'}.`, true);
+    }
     selectedMediaItem = item;
     selectedCount.textContent = '1 selected';
 
@@ -311,7 +358,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const data = await doRequest();
       if (uploadAccount === currentAccountId) {
-        mediaList.unshift(data.media);
+        mediaList = [data.media, ...mediaList.filter((m) => m.mediaKey !== data.media.mediaKey)];
         renderMediaGrid();
         selectMedia(data.media);
       }
@@ -320,7 +367,7 @@ document.addEventListener('DOMContentLoaded', () => {
       videoUrl.value = '';
       videoFile.value = '';
       setUploading(false);
-      showToast('Video added to the Ads Media Library and selected');
+      if (data.warning) showToast(data.warning, true); else showToast('Video added to the Ads Media Library and selected');
     } catch (err) {
       poller.stop();
       finishProgress(false);
@@ -403,7 +450,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (menuToggle) menuToggle.addEventListener('click', () => document.body.classList.add('nav-open'));
   if (sidebarClose) sidebarClose.addEventListener('click', () => document.body.classList.remove('nav-open'));
   if (sidebarOverlay) sidebarOverlay.addEventListener('click', () => document.body.classList.remove('nav-open'));
-  refreshBtn.addEventListener('click', loadMedia);
+  refreshBtn.addEventListener('click', () => loadMedia(true));
 
   loadAccounts();
 });
