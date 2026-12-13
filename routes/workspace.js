@@ -31,7 +31,8 @@ const isSub = (ctx) => !!(ctx.publisher && ctx.publisher.type === 'subadmin');
 /* ---------- helpers ---------- */
 const publicAccount = (a) => ({
   id: a.id, label: a.label, username: a.username, adsAccountId: a.adsAccountId,
-  hasSession: !!a.cookieEnc, status: a.status, createdAt: a.createdAt, sessionUpdatedAt: a.sessionUpdatedAt
+  hasSession: !!a.cookieEnc, sessionState: a.sessionState || 'unknown',   // 'ok' | 'rejected' (X said 401/403) | 'unknown'
+  status: a.status, createdAt: a.createdAt, sessionUpdatedAt: a.sessionUpdatedAt
 });
 const publicUser = (u) => ({
   id: u.id, name: u.name, email: u.email, role: u.role, status: u.status, accountIds: u.accountIds || [], createdAt: u.createdAt
@@ -59,6 +60,13 @@ async function resolveAccount(req, res, id) {
   if (account.status !== 'active') { res.status(403).json({ error: 'That X account is disabled.' }); return null; }
   return account;
 }
+
+// Remember what X last said about an account's saved cookies, so owners and admins can see which accounts need new ones.
+async function noteSession(account, state) {
+  if (!account || account.sessionState === state) return;
+  try { await db.updateAccount(account.id, { sessionState: state, sessionCheckedAt: new Date().toISOString() }); account.sessionState = state; } catch { /* never block the real action */ }
+}
+const sessionRejected = (err) => !!err && (err.status === 401 || err.status === 403);
 
 function clientFor(account) {
   if (!account.cookieEnc) {
@@ -133,6 +141,7 @@ function readAccountFields(body, { requireAll }) {
     if (!parsed) return { error: 'Paste the cookies as: auth_token=…; ct0=…' };
     out.cookieEnc = secure.encrypt(`auth_token=${parsed.authToken}; ct0=${parsed.ct0}${parsed.extra ? '; ' + parsed.extra : ''}`);
     out.sessionUpdatedAt = new Date().toISOString();
+    out.sessionState = 'unknown';   // new cookies: not tested yet
   }
   return { out };
 }
@@ -317,9 +326,14 @@ router.get('/media', wrap(async (req, res) => {
     const { items, nextCursor, qApplied } = await client.listMediaLibrary({ count, cursor, q });
     let list = items.filter((r) => !r.deleted && (r.media_type || 'VIDEO') === 'VIDEO').map(describeItem);
     if (q && !qApplied) list = list.filter((m) => `${m.name} ${m.mediaKey}`.toLowerCase().includes(q.toLowerCase()));
+    await noteSession(account, 'ok');
     return res.json({ items: list, nextCursor, source: 'x' });
   } catch (err) {
     console.warn('[MediaLibrary] list failed:', err.message);
+    if (sessionRejected(err)) {
+      await noteSession(account, 'rejected');
+      return res.status(502).json({ code: 'session_rejected', error: `X rejected the saved session for "${account.label}" (${err.status}). Its cookies are expired or invalid: update them on the X Accounts page.` });
+    }
     return res.status(502).json({ error: `Could not load the Ads Media Library from X. ${err.message}` });
   }
 }));
@@ -390,10 +404,12 @@ async function processVideo({ req, res, account, clientId, rawPath, displayName,
       validation: { selectable: true, reason: '', warning: '', ratio: layout.key },
       accountId: account.id, by: req.ctx.user.name, createdAt: new Date().toISOString()
     };
+    await noteSession(account, 'ok');
     unlinkAll(temp);
     await endProgress(clientId);
     return res.json({ success: true, media: record, warning: libraryWarning || undefined });
   } catch (err) {
+    if (sessionRejected(err)) await noteSession(account, 'rejected');
     unlinkAll(temp);
     await endProgress(clientId);
     return res.status(500).json({ error: err.message });
@@ -493,10 +509,12 @@ router.post('/publish', CAN_POST, wrap(async (req, res) => {
     // No post ID means X did not confirm a post. Never report that as success.
     if (!postId) throw new Error('X did not confirm the post (no post ID was returned), so it was not published. Please try again.');
     const postUrl = `https://x.com/i/status/${postId}`;
+    await noteSession(account, 'ok');
     await log({ ...base, status: 'published', postId, postUrl }, 'post.published');
     return res.json({ success: true, postId, postUrl, cardUri: result.cardUri, message: 'X created the Website Card post.' });
   } catch (postErr) {
     console.error('[Publish] failed:', postErr.message);
+    if (sessionRejected(postErr)) await noteSession(account, 'rejected');
     await log({ ...base, status: 'failed', error: postErr.message }, 'post.failed');
     return res.status(400).json({ error: postErr.message });
   }
