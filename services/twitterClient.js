@@ -326,8 +326,9 @@ class TwitterClient {
       if (err && err.response) {
         const e = this._wrapError(err, 'Uploading the video to X');
         if (e.status === 401 || e.status === 403) {
-          e.message += '. X rejected this account\'s saved session. Re-copy ALL cookies for this account (auth_token, ct0, twid, kdt) from a fresh, ' +
-            'signed-in x.com tab and use "Update session" on the X Accounts page. If the account has a login challenge or is locked, open x.com and clear it first.';
+          e.message += '. X rejected this account\'s saved session. Copy fresh auth_token, ct0 and twid cookies for this account from a ' +
+            'private browser window and use "Update session" on the X Accounts page. Do not log out of x.com in that window afterwards ' +
+            '(logging out ends the session). If the account is locked or asks for verification, clear that on x.com first.';
         }
         throw e;
       }
