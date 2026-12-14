@@ -83,8 +83,9 @@ async function createUser({ email, name, role, publisherId, passwordHash, accoun
   const rec = {
     id, email: e, name: clip(name, 80) || e, role, publisherId: publisherId || null,
     passwordHash, accountIds: accountIds || [], status: 'active', createdAt: iso(),
-    // Set by the SUPER ADMIN (Editors page). Owners default to ON, everyone else OFF.
-    canManageAccounts: typeof canManageAccounts === 'boolean' ? canManageAccounts : role === 'owner'
+    // "Add an X account" section of the X Accounts page. Set by the SUPER ADMIN (Editors page). New owners and editors start HIDDEN.
+    // (Subadmins ignore this setting: they can always add accounts.)
+    canManageAccounts: typeof canManageAccounts === 'boolean' ? canManageAccounts : false
   };
   const cmds = [['SET', K.user(id), JSON.stringify(rec)], ['SADD', role === 'subadmin' ? K.usersSub : K.usersAll, id]];
   if (rec.publisherId) cmds.push(['SADD', K.usersByPub(rec.publisherId), id]);

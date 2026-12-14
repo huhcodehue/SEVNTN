@@ -172,7 +172,7 @@ async function loadContext(data) {
   if (data.u === SUPER_ID) {
     const publisher = data.p ? await db.getPublisher(data.p) : null;
     // A super admin inside a workspace acts as its owner; outside any workspace they only see the platform pages.
-    return { ctx: { user: superAdminUser(), isSuper: true, publisher, role: publisher ? 'owner' : 'super_admin', canManageAccounts: !!publisher } };
+    return { ctx: { user: superAdminUser(), isSuper: true, publisher, role: publisher ? 'owner' : 'super_admin', canAddAccounts: !!publisher } };
   }
   // A single missed read must not log someone out: look once more before deciding the user / workspace is gone.
   const retry = async (get) => (await get()) || (await new Promise((r) => setTimeout(r, 250)), await get());
@@ -181,7 +181,7 @@ async function loadContext(data) {
   const publisher = await retry(() => db.getPublisher(user.publisherId));
   if (!publisher) return { reason: 'invalid' };
   if (publisher.status !== 'active') return { reason: 'suspended' };
-  return { ctx: { user, isSuper: false, publisher, role: user.role, canManageAccounts: user.role === 'subadmin' || (db.canManageAccountsOf(user) && ['owner', 'editor'].includes(user.role)) } };
+  return { ctx: { user, isSuper: false, publisher, role: user.role, canAddAccounts: user.role === 'subadmin' || (['owner', 'editor'].includes(user.role) && db.canManageAccountsOf(user)) } };
 }
 
 async function requireAuth(req, res, next) {
@@ -229,11 +229,17 @@ async function requireAuth(req, res, next) {
 }
 
 /* ---------- permission middleware ---------- */
-// Allowed only if the super admin has switched the "X Accounts page" on for this user (owners: on by default).
+// The X Accounts page itself (the "Connected / Your accounts" list) is open to owners, editors and subadmins.
 const requireAccountsAccess = (req, res, next) =>
-  req.ctx && req.ctx.canManageAccounts
+  req.ctx && ['owner', 'editor', 'subadmin'].includes(req.ctx.role)
     ? next()
-    : res.status(403).json({ error: 'X account management is handled by the administrator for your workspace.', code: 'accounts_locked' });
+    : res.status(403).json({ error: 'The X Accounts page is not available for your account.', code: 'accounts_locked' });
+
+// Only the "Add an X account" section is switched on / off per user by the super admin (owners and editors start OFF).
+const requireAddAccounts = (req, res, next) =>
+  req.ctx && req.ctx.canAddAccounts
+    ? next()
+    : res.status(403).json({ error: 'Adding X accounts is handled by the administrator for your workspace.', code: 'add_locked' });
 
 const requireSuper = (req, res, next) =>
   req.ctx && req.ctx.isSuper ? next() : res.status(403).json({ error: 'Platform administrator access required.' });
@@ -287,6 +293,6 @@ module.exports = {
   getConfig, isConfigured,
   hashPassword, verifyHash, authenticate,
   issueToken, parseToken, readSession, setSessionCookie, clearSessionCookie,
-  requireAuth, requireSuper, requireAccountsAccess, requireWorkspace, requireRole, sameOrigin,
+  requireAuth, requireSuper, requireAccountsAccess, requireAddAccounts, requireWorkspace, requireRole, sameOrigin,
   clientIp, isLockedOut, recordFailure, clearFailures
 };
