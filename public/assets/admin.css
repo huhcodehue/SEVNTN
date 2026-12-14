@@ -82,8 +82,8 @@ tr[hidden] { display: none; }
 .announce-card { display: flex; justify-content: space-between; gap: 14px; background: var(--white); border: 1px solid var(--line); border-left: 3px solid var(--ink); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px 18px; }
 .announce-card > div::before { content: 'Announcement'; display: block; margin-bottom: 6px; color: var(--muted); font-size: 10px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
 .announce-card strong { display: block; color: var(--ink); font-size: 15px; line-height: 1.35; }
-.announce-card p { margin: 6px 0 0; color: #d4d4d8; line-height: 1.55; white-space: pre-wrap; }
-.announce-timer { display: inline-block; margin-top: 12px; padding: 3px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--black); color: var(--ink); font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.announce-card p { margin: 6px 0 0; color: var(--ink); line-height: 1.55; white-space: pre-wrap; }   /* same colour as the title */
+.announce-timer { display: inline-block; margin-top: 12px; padding: 3px 11px; border: 1px solid #2a2b2f; border-radius: 999px; background: #0b0b0c; color: #ffffff; font-size: 12px; font-weight: 750; font-variant-numeric: tabular-nums; }   /* fixed colours: always white text on a black pill, in any theme */
 .announce-x { background: none; border: 0; color: var(--muted); font-size: 22px; cursor: pointer; align-self: flex-start; }
 .announce-top { margin: 0 0 20px; max-height: 40vh; overflow-y: auto; }
 .announce-top:empty { display: none; }
