@@ -87,7 +87,8 @@ router.get('/session', wrap(async (req, res) => {
     user: { id: user.id, name: user.name, email: user.email, role: user.role },
     isSuper,
     isSubadmin: req.ctx.role === 'subadmin',
-    canManageAccounts: !!req.ctx.canManageAccounts,   // show the "X Accounts" menu item + page?
+    canViewAccounts: ['owner', 'editor', 'subadmin'].includes(req.ctx.role),   // the X Accounts page + its "Your accounts" list
+    canAddAccounts: !!req.ctx.canAddAccounts,                                  // the "Add an X account" section (set by the super admin)
     role,                                   // effective role inside the workspace (owner/editor/viewer) or super_admin
     publisher: publisher ? { id: publisher.id, name: publisher.name, slug: publisher.slug } : null,
     home,
@@ -120,12 +121,13 @@ router.get('/me/accounts', wrap(async (req, res) => {
    'full'    : owner / super admin inside a workspace - add, edit, disable, delete, set cookies
    'session' : an editor who was given access - may only update the cookies of the accounts assigned to them */
 const ACCOUNTS = auth.requireAccountsAccess;
+const ADD_ACCOUNTS = auth.requireAddAccounts;
 const accountsMode = (ctx) => (['owner', 'subadmin'].includes(ctx.role) ? 'full' : 'session');
 
 router.get('/accounts', ACCOUNTS, wrap(async (req, res) => {
   const mode = accountsMode(req.ctx);
   const accounts = mode === 'full' ? await db.listAccounts(req.ctx.publisher.id) : await accessibleAccounts(req.ctx);
-  res.json({ accounts: accounts.map(publicAccount), limit: db.effectiveLimits(req.ctx.publisher).xAccounts, mode, canToggleStatus: req.ctx.role !== 'subadmin' });
+  res.json({ accounts: accounts.map(publicAccount), limit: db.effectiveLimits(req.ctx.publisher).xAccounts, mode, canAdd: !!req.ctx.canAddAccounts, canToggleStatus: req.ctx.role !== 'subadmin' });
 }));
 
 function readAccountFields(body, { requireAll }) {
@@ -146,8 +148,7 @@ function readAccountFields(body, { requireAll }) {
   return { out };
 }
 
-router.post('/accounts', ACCOUNTS, wrap(async (req, res) => {
-  if (accountsMode(req.ctx) !== 'full') return res.status(403).json({ error: 'Only the workspace owner can add X accounts.' });
+router.post('/accounts', ACCOUNTS, ADD_ACCOUNTS, wrap(async (req, res) => {
   const pub = req.ctx.publisher;
   const existing = await db.listAccounts(pub.id);
   const max = db.effectiveLimits(pub).xAccounts;
@@ -155,6 +156,8 @@ router.post('/accounts', ACCOUNTS, wrap(async (req, res) => {
   const { out, error } = readAccountFields(req.body || {}, { requireAll: true });
   if (error) return res.status(400).json({ error });
   const account = await db.createAccount({ publisherId: pub.id, ...out, sub: isSub(req.ctx) });
+  // An editor can only post with accounts assigned to them, so the account they add is assigned to them straight away.
+  if (req.ctx.role === 'editor') await db.updateUser(req.ctx.user.id, { accountIds: [...new Set([...(req.ctx.user.accountIds || []), account.id])] });
   await db.audit({ sub: isSub(req.ctx), type: 'account.added', publisherId: pub.id, publisherName: pub.name, actor: req.ctx.user.name, detail: account.label });
   res.json({ success: true, account: publicAccount(account) });
 }));

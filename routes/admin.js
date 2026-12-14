@@ -184,7 +184,7 @@ router.patch('/editors/:id', wrap(async (req, res) => {
   if (!Object.keys(patch).length) return res.status(400).json({ error: 'Nothing to change.' });
   await db.updateUser(u.id, patch);
   if (patch.canManageAccounts !== undefined) {
-    await db.audit({ type: 'user.accounts_access', publisherId: u.publisherId, actor: 'Administrator', detail: `${u.name}: X Accounts page ${patch.canManageAccounts ? 'shown' : 'hidden'}` });
+    await db.audit({ type: 'user.accounts_access', publisherId: u.publisherId, actor: 'Administrator', detail: `${u.name}: "Add an X account" section ${patch.canManageAccounts ? 'shown' : 'hidden'}` });
   }
   res.json({ success: true });
 }));
