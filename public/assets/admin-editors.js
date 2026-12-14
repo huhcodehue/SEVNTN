@@ -39,7 +39,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const role = el('td'); role.append(el('span', `pill ${p.role === 'owner' ? 'owner' : ''}`, p.role));
     const st = el('td'); st.append(el('span', `pill ${p.status}`, p.status));
 
-    // X Accounts page: Shown = they can see the menu item and set cookies (owners: manage accounts; editors: only their own).
+    // "Add an X account" section: Shown = they can connect new accounts themselves; Hidden = only you add accounts.
     // Rows are updated in place after a change (no full reload), so the list can never "disappear" mid-edit.
     const acc = el('td');
     if (p.role === 'viewer') {
@@ -51,7 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const on = p.canManageAccounts;
         sw.textContent = on ? 'Shown · Hide' : 'Hidden · Show';
         sw.className = `text-button ${on ? '' : 'muted'}`;
-        sw.title = on ? 'They can set cookies themselves. Click to hide the page.' : 'You set their cookies. Click to let them.';
+        sw.title = on ? 'They can add X accounts themselves. Click to hide the section.' : 'You add their X accounts. Click to let them.';
       };
       paintSwitch();
       sw.addEventListener('click', async () => {
@@ -61,7 +61,7 @@ document.addEventListener('DOMContentLoaded', () => {
           await apiJson(`/api/admin/editors/${encodeURIComponent(p.id)}`, 'PATCH', { canManageAccounts: next });
           p.canManageAccounts = next;
           paintSwitch();
-          showToast(next ? 'X Accounts page shown' : 'X Accounts page hidden');
+          showToast(next ? 'Add-account section shown' : 'Add-account section hidden');
         } catch (err) { showToast(err.message, true); }
         sw.disabled = false;
       });

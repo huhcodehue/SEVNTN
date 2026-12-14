@@ -106,12 +106,14 @@ document.addEventListener('DOMContentLoaded', () => {
       mode = data.mode || 'full';
       canToggleStatus = data.canToggleStatus !== false;
       const full = mode === 'full';
-      addPanel.hidden = !full;
-      layout.style.gridTemplateColumns = full ? '' : '1fr';
+      const canAdd = !!data.canAdd;   // the "Add an X account" section is switched on / off per user by the administrator
+      addPanel.hidden = !canAdd;
+      layout.style.gridTemplateColumns = canAdd ? '' : '1fr';
       usage.textContent = `${accounts.length} of ${limit} X account${limit === 1 ? '' : 's'} used.`;
+      document.getElementById('listNote').textContent = `${accounts.length} of ${limit} X account${limit === 1 ? '' : 's'} used.${canAdd ? '' : ' New accounts are added by your administrator.'}`;
       list.replaceChildren(...accounts.map(renderAccount));
       empty.hidden = accounts.length > 0;
-      submit.disabled = !full || accounts.length >= limit;
+      submit.disabled = !canAdd || accounts.length >= limit;
     } catch (err) { showToast(`Could not load accounts. ${err.message}`, true); }
   }
 

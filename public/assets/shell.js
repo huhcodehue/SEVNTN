@@ -34,7 +34,7 @@
     if (need === 'workspace') return inWs && s.role !== 'subadmin';   // dashboard + posts: never for subadmins
     if (need === 'post') return inWs && ['owner', 'editor', 'subadmin'].includes(s.role);
     if (need === 'manage') return inWs && s.role === 'owner';
-    if (need === 'accounts') return inWs && !!s.canManageAccounts;   // switched on per user by the super admin
+    if (need === 'accounts') return inWs && !!s.canViewAccounts;   // owners, editors and subadmins; only the Add section is switched per user
     return true;
   }
 
@@ -73,7 +73,7 @@
         const items = [['Dashboard', '/dashboard.html', '⌂']];
         if (['owner', 'editor'].includes(s.role)) items.push(['Composer', '/', '＋']);
         items.push(['Posts', '/posts.html', '≡']);
-        if (s.canManageAccounts) items.push(['X Accounts', '/accounts.html', '𝕏']);
+        if (['owner', 'editor'].includes(s.role)) items.push(['X Accounts', '/accounts.html', '𝕏']);
         if (s.role === 'owner') items.push(['Team', '/team.html', '♙']);
         nav.appendChild(navSection(s.isSuper ? 'Workspace' : s.publisher.name, items));
       }
