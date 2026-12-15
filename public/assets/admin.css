@@ -103,3 +103,82 @@ tr[hidden] { display: none; }
 .pw-eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 34px; height: 34px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
 .pw-eye:hover { color: var(--ink); background: #1f2024; }
 .pw-eye:focus-visible { outline: 2px solid #55575f; }
+
+/* =====================================================================================================================
+   RESPONSIVE LAYOUT. Intrinsic (wrap-based) rules that do not depend on any viewport breakpoint, so the admin pages stay tidy
+   on phones whatever the base stylesheet does. !important is deliberate: it must win over the base stylesheet's own grid rules.
+   ===================================================================================================================== */
+main.content-shell { min-width: 0; overflow-wrap: anywhere; }
+
+/* KPI cards: as many columns as fit (2 on a phone, 5 on a desktop) */
+main.content-shell .metric-grid { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)) !important; gap: 14px !important; }
+main.content-shell .metric-card { min-width: 0 !important; padding: 16px 18px !important; }
+main.content-shell .metric-card strong { font-size: clamp(24px, 7vw, 32px) !important; }
+main.content-shell .metric-card small { overflow-wrap: break-word; }
+
+/* Two-panel layouts: side by side when there is room, stacked (full width) when there is not */
+main.content-shell .dashboard-grid, main.content-shell .edit-layout, main.content-shell .split-layout, main.content-shell .two-col {
+  display: flex !important; flex-wrap: wrap !important; gap: 20px !important; align-items: flex-start !important;
+}
+main.content-shell .dashboard-grid > *, main.content-shell .edit-layout > *, main.content-shell .split-layout > *, main.content-shell .two-col > * { min-width: 0 !important; box-sizing: border-box; }
+main.content-shell .dashboard-grid > :first-child, main.content-shell .edit-layout > :first-child { flex: 160 1 420px !important; }
+main.content-shell .dashboard-grid > :last-child,  main.content-shell .edit-layout > :last-child  { flex: 100 1 280px !important; }
+main.content-shell .split-layout > :first-child { flex: 1 1 340px !important; }
+main.content-shell .split-layout > :last-child  { flex: 999 1 480px !important; }
+main.content-shell .two-col > * { flex: 1 1 320px !important; }
+
+/* Tables scroll sideways inside their panel instead of squashing or spilling out; cells stay compact */
+main.content-shell .table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+main.content-shell .table-scroll table { min-width: 520px; }
+main.content-shell th, main.content-shell td { padding: 12px 16px !important; }
+main.content-shell .list-search, main.content-shell .section-head.padded { padding-left: 18px !important; padding-right: 18px !important; }
+
+/* Activity / audit rows wrap instead of cutting the time off */
+main.content-shell .audit-list article { flex-wrap: wrap; }
+main.content-shell .audit-list article > div { flex: 1 1 150px; min-width: 0; }
+main.content-shell .audit-list time { white-space: normal; flex: 0 1 auto; padding-left: 20px; }
+
+main.content-shell .form-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)) !important; }
+main.content-shell .section-head { flex-wrap: wrap; }
+main.content-shell .page-head > div { min-width: 0; }
+main.content-shell .account-list article { flex-wrap: wrap; }
+main.content-shell .row-actions { justify-content: flex-start; }
+@media (min-width: 900px) { main.content-shell .row-actions { justify-content: flex-end; } }
+
+/* =====================================================================================================================
+   LIGHT / DARK TOGGLE (Heroicons sun + moon).
+   Dark / light is a colour-inversion layer over whatever the base stylesheet looks like, so it works on any theme. Images and
+   video are inverted back so they keep their real colours. The page fades smoothly between the two.
+   ===================================================================================================================== */
+html { transition: filter .45s ease; }
+html.theme-invert { filter: invert(1) hue-rotate(180deg) contrast(.92) brightness(.96); }
+html.theme-invert img, html.theme-invert video, html.theme-invert canvas { filter: invert(1) hue-rotate(180deg); }
+
+.theme-toggle {
+  position: relative; display: inline-grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0;
+  border: 1px solid rgba(127, 127, 127, .38); border-radius: 10px; background: transparent; color: inherit; cursor: pointer;
+  overflow: hidden; -webkit-tap-highlight-color: transparent; transition: background-color .2s ease, transform .2s ease;
+}
+.theme-toggle:hover { background: rgba(127, 127, 127, .16); }
+.theme-toggle:active { transform: scale(.93); }
+.theme-toggle:focus-visible { outline: 2px solid rgba(127, 127, 127, .8); outline-offset: 2px; }
+.theme-toggle svg { grid-area: 1 / 1; width: 20px; height: 20px; transition: opacity .35s ease, transform .55s cubic-bezier(.2, .8, .2, 1); }
+.theme-toggle .tt-sun  { opacity: 0; transform: rotate(-90deg) scale(.4); }
+.theme-toggle .tt-moon { opacity: 1; transform: rotate(0) scale(1); }
+.theme-toggle.is-dark .tt-sun  { opacity: 1; transform: rotate(0) scale(1); }
+.theme-toggle.is-dark .tt-moon { opacity: 0; transform: rotate(90deg) scale(.4); }
+
+/* desktop: right of the "Bluebee" text in the sidebar */
+.theme-toggle--brand { margin-left: auto; }
+/* phone: top-right corner, mirroring the hamburger on the left (size, top and colours are copied from it by shell.js) */
+.theme-toggle--float { position: fixed; top: 14px; right: 14px; width: 42px; height: 42px; z-index: 35; }
+html.is-mobile .theme-toggle--brand { display: none; }
+html:not(.is-mobile) .theme-toggle--float { display: none; }
+@media (prefers-reduced-motion: reduce) { html, .theme-toggle, .theme-toggle svg { transition: none !important; } }
+
+/* Phones: an odd last KPI card spans the full width, and tables get tighter cells */
+@media (max-width: 560px) {
+  main.content-shell .metric-grid > .metric-card:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  main.content-shell .table-scroll table { min-width: 460px; }
+  main.content-shell th, main.content-shell td { padding: 10px 12px !important; }
+}

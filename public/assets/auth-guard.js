@@ -8,6 +8,8 @@
 // The real protection is server-side (every /api route checks the signed cookie and your role).
 (function () {
   const root = document.documentElement;
+  // Remembered dark mode is applied before the page paints (no light flash). The toggle itself lives in shell.js.
+  try { if (localStorage.getItem('bluebee_theme_invert') === '1') root.classList.add('theme-invert'); } catch (e) { /* storage blocked */ }
   root.classList.add('auth-pending');   // paired with an inline <style> in each page's <head>
 
   let resolveSession;

@@ -192,6 +192,94 @@
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshAnnouncements(); });
   }
 
+  /* ---------- light / dark toggle (Heroicons sun + moon) ---------- */
+  const THEME_KEY = 'bluebee_theme_invert';
+  const ICONS = {   // Heroicons v2, 24px outline
+    sun: 'M12 3v2.25m6.364.386-1.591 1.591M21 12h-2.25m-.386 6.364-1.591-1.591M12 18.75V21m-4.773-4.227-1.591 1.591M5.25 12H3m4.227-4.773L5.636 5.636M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z',
+    moon: 'M21.752 15.002A9.72 9.72 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 3 11.25C3 16.635 7.365 21 12.75 21a9.753 9.753 0 0 0 9.002-5.998Z'
+  };
+  function heroIcon(name) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    [['viewBox', '0 0 24 24'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.5'], ['stroke-linecap', 'round'],
+      ['stroke-linejoin', 'round'], ['aria-hidden', 'true'], ['class', `tt-${name}`]].forEach(([k, v]) => svg.setAttribute(k, v));
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', ICONS[name]);
+    svg.appendChild(path);
+    return svg;
+  }
+  // Is the page, WITHOUT the inversion layer, a dark design? (read from the real background colour)
+  function baseIsDark() {
+    for (const node of [document.body, document.querySelector('.app-frame'), document.documentElement]) {
+      if (!node) continue;
+      const m = getComputedStyle(node).backgroundColor.match(/rgba?\(([^)]+)\)/);
+      if (!m) continue;
+      const [r, g, b, a = 1] = m[1].split(',').map((x) => parseFloat(x));
+      if (a === 0) continue;
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.5;
+    }
+    return false;
+  }
+  const isInverted = () => document.documentElement.classList.contains('theme-invert');
+  const looksDark = () => baseIsDark() !== isInverted();
+
+  function paintToggles() {
+    const dark = looksDark();
+    document.querySelectorAll('.theme-toggle').forEach((b) => {
+      b.classList.toggle('is-dark', dark);
+      b.setAttribute('aria-pressed', String(dark));
+      b.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+      b.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    });
+  }
+  function toggleTheme() {
+    const next = !isInverted();
+    document.documentElement.classList.toggle('theme-invert', next);
+    try { localStorage.setItem(THEME_KEY, next ? '1' : '0'); } catch { /* storage blocked: still works for this visit */ }
+    paintToggles();
+  }
+  function makeToggle(kind) {
+    const b = el('button', `theme-toggle theme-toggle--${kind}`);
+    b.type = 'button';
+    b.append(heroIcon('sun'), heroIcon('moon'));
+    b.addEventListener('click', toggleTheme);
+    return b;
+  }
+  // Phone layout (the hamburger is showing): the toggle floats top-right, copying the hamburger's size, position and colours.
+  // Desktop: it sits to the right of the "Bluebee" text in the sidebar.
+  function syncToggles() {
+    const menu = document.getElementById('menuToggle');
+    const mobile = !!menu && getComputedStyle(menu).display !== 'none';
+    document.documentElement.classList.toggle('is-mobile', mobile);
+    const f = document.querySelector('.theme-toggle--float');
+    if (f && mobile) {
+      const r = menu.getBoundingClientRect();
+      const cs = getComputedStyle(menu);
+      f.style.top = `${r.top}px`;
+      f.style.right = `${r.left}px`;
+      f.style.width = `${r.width}px`;
+      f.style.height = `${r.height}px`;
+      f.style.background = cs.backgroundColor;
+      f.style.border = `${cs.borderTopWidth} ${cs.borderTopStyle} ${cs.borderTopColor}`;
+      f.style.borderRadius = cs.borderTopLeftRadius;
+      f.style.boxShadow = cs.boxShadow;
+      f.style.color = cs.color;
+    }
+    paintToggles();
+  }
+  function initThemeToggle() {
+    const brand = document.querySelector('.sidebar-brand');
+    if (brand && !brand.querySelector('.theme-toggle')) brand.insertBefore(makeToggle('brand'), brand.querySelector('.sidebar-close') || null);
+    if (!document.querySelector('.theme-toggle--float')) document.body.appendChild(makeToggle('float'));
+    syncToggles();
+    requestAnimationFrame(syncToggles);
+    window.addEventListener('resize', syncToggles);
+    window.addEventListener('orientationchange', syncToggles);
+    window.addEventListener('load', syncToggles);
+    const menu = document.getElementById('menuToggle');
+    if (menu && window.ResizeObserver) new ResizeObserver(syncToggles).observe(menu);   // keep the toggle matched if the hamburger is restyled
+  }
+
   async function start() {
     if (!window.bluebeeSession) return;
     const s = await window.bluebeeSession;
@@ -209,6 +297,6 @@
     document.dispatchEvent(new CustomEvent('bluebee:session', { detail: s }));
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
-  else start();
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => { initThemeToggle(); start(); });
+  else { initThemeToggle(); start(); }
 })();
