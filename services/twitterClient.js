@@ -109,6 +109,12 @@ function normalizeCardUri(card) {
 }
 const isInvalidCardError = (text) => /invalid card/i.test(String(text || ''));
 
+// TWITTER_CREATETWEET_FEATURES / TWITTER_CREATETWEET_FIELD_TOGGLES: JSON copied from a real CreateTweet request in the browser's
+// DevTools. A new queryId can need the feature flags that go with it.
+function jsonEnv(name) {
+  try { const v = JSON.parse(process.env[name] || ''); return v && typeof v === 'object' ? v : null; } catch { return null; }
+}
+
 function cleanXMessage(raw) {
   return String(raw)
     .replace(/<[^>]*>/g, ' ')            // stray HTML
@@ -582,6 +588,34 @@ class TwitterClient {
     return String(id);
   }
 
+  /**
+   * The older REST route the web client used before GraphQL: statuses/update with card_uri. Only tried after GraphQL has
+   * refused the card (so nothing has been posted yet). A 404 moves on to the next host; any other HTTP error stops.
+   */
+  async postViaLegacyStatusUpdate(statusText, cardUri) {
+    const body = new URLSearchParams({ status: statusText || '', card_uri: cardUri, tweet_mode: 'extended' }).toString();
+    let lastErr = null;
+    for (const base of ['https://x.com/i/api', 'https://api.x.com']) {
+      try {
+        const res = await axios.post(`${base}/1.1/statuses/update.json`, body, {
+          headers: { ...this.defaultHeaders, 'Content-Type': 'application/x-www-form-urlencoded' }, timeout: 30000
+        });
+        const id = res.data?.id_str || res.data?.id;
+        if (id && /^\d+$/.test(String(id))) return String(id);
+        const e = new Error('statuses/update answered without a post ID, so it may or may not have been posted. Check the X timeline before trying again.');
+        e.ambiguous = true;
+        throw e;
+      } catch (err) {
+        if (err.ambiguous) throw err;
+        lastErr = err;
+        const st = err.response?.status;
+        console.warn(`[Publish] statuses/update via ${base} failed: HTTP ${st || 'n/a'} - ${JSON.stringify(err.response?.data || err.message).slice(0, 300)}`);
+        if (st && st !== 404) break;
+      }
+    }
+    throw this._wrapError(lastErr, 'Posting through the older statuses/update route');
+  }
+
   async postTweet(statusText, mediaId, websiteUrl, headline) {
     if (!/^https?:\/\//i.test(websiteUrl)) {
       throw new Error('Your URL needs to start with https:// or http://. Check the address and try again');
@@ -590,10 +624,11 @@ class TwitterClient {
     // Step 1: create the card (nothing is posted yet, so a failure here is safe to retry)
     const card = await this.createVideoWebsiteCard(mediaId, headline, websiteUrl);
 
-    // Step 2a: the official Ads API route. Only a clear rejection (HTTP 4xx) falls through to the web route below; a timeout,
-    // server error or a reply without a post ID is ambiguous (it may have posted), so those stop here instead of risking a duplicate.
+    // Step 2a (OFF by default): the Ads API tweet endpoint. X now answers "You cannot set nullcast to false. To make organic posts use
+    // the X app or visit X.com", so it can only make promoted-only posts that never reach a timeline. Kept as an opt-in
+    // (POST_VIA_ADS_API=1) for accounts where it is still allowed. Only a clear 4xx rejection falls through to the web routes below.
     let adsError = null;
-    if (process.env.POST_VIA_ADS_API !== '0') {
+    if (process.env.POST_VIA_ADS_API === '1') {
       try {
         const postId = await this.postViaAdsApi(statusText, String(card.card_uri), headline);
         console.log(`[Publish] posted through the Ads API: ${postId}`);
@@ -616,7 +651,7 @@ class TwitterClient {
       );
     }
 
-    const payloadFor = (cardUri) => ({
+    const basePayload = (cardUri) => ({
       variables: {
         tweet_text: (statusText || '').trim() || headline,
         card_uri: cardUri,
@@ -651,6 +686,14 @@ class TwitterClient {
         withArticleRichContentState: true
       }
     });
+    const payloadFor = (cardUri) => {
+      const p = basePayload(cardUri);
+      const features = jsonEnv('TWITTER_CREATETWEET_FEATURES');
+      const toggles = jsonEnv('TWITTER_CREATETWEET_FIELD_TOGGLES');
+      if (features) p.features = features;
+      if (toggles) p.fieldToggles = toggles;
+      return p;
+    };
 
     const gqlHeaders = { ...this.defaultHeaders, 'Content-Type': 'application/json' };
 
@@ -708,13 +751,12 @@ class TwitterClient {
     const canonical = normalizeCardUri(card) || rawUri;
     console.log(`[Publish] card created: card_uri=${rawUri} canonical=${canonical} fields=${Object.keys(card).join(',')}`);
 
-    // Order of attempts after "invalid card": (1) as returned, with the queryId we have; (2) with a freshly scraped queryId (an
-    // outdated queryId makes X judge the card by old rules; one that works is remembered for later posts); (3) the canonical URI;
-    // (4) once more after a short wait; (5) a brand-new card.
-    let bestQid = queryId;
-    let lastInvalid = null;
+    // Order of attempts after "invalid card": (1) as returned, with the queryId we have; (2) a freshly scraped queryId (an outdated
+    // one makes X judge the card by old rules; one that works is remembered); (3) the canonical URI; (4) the older statuses/update
+    // route. Retrying the same request or making new cards does not help (X refuses those the same way), so those are not done.
+    const bestQid = queryId;
     const withContext = (err) => {
-      if (adsError) err.message = `${err.message}. The official Ads API route was tried first and also failed: ${adsError.message}`;
+      if (adsError) err.message = `${err.message}. The Ads API route also failed: ${adsError.message}`;
       return err;
     };
     const attempt = async (uri, qid) => {
@@ -722,7 +764,6 @@ class TwitterClient {
         return { ok: await sendTweet(uri, qid) };
       } catch (err) {
         if (!err.invalidCard) throw withContext(err);
-        lastInvalid = err;
         console.warn(`[Publish] X said the card is invalid (${uri}, queryId ${qid}); trying the next option`);
         return null;
       }
@@ -735,22 +776,26 @@ class TwitterClient {
     if (liveQid && liveQid !== bestQid) {
       r = await attempt(rawUri, liveQid);
       if (r) return r.ok;
+    } else {
+      console.warn(`[Publish] no newer CreateTweet queryId available (${liveQid ? 'same as the one in use' : this._scrapeNote}). ` +
+        'Copy the current one from x.com DevTools (Network -> CreateTweet) into TWITTER_CREATETWEET_QUERY_ID.');
     }
     if (canonical !== rawUri) {
       r = await attempt(canonical, bestQid);
       if (r) return r.ok;
     }
-    await sleep(1500);
-    r = await attempt(canonical, bestQid);
-    if (r) return r.ok;
 
     try {
-      const fresh = await this.createVideoWebsiteCard(mediaId, headline, websiteUrl);
-      await sleep(1500);
-      return await sendTweet(normalizeCardUri(fresh) || String(fresh.card_uri), bestQid);
-    } catch (err) {
-      if (err.invalidCard) err.message = `${err.message}. X rejected the card ${rawUri} and a fresh card as well; nothing was posted`;
-      else if (!err.cardUri && lastInvalid) err.message = `${err.message} (after: ${lastInvalid.message})`;
+      const postId = await this.postViaLegacyStatusUpdate(statusText, canonical);
+      console.log(`[Publish] posted through statuses/update: ${postId}`);
+      return { success: true, postId, cardUri: canonical, via: 'legacy-rest' };
+    } catch (legacyErr) {
+      if (legacyErr.ambiguous) throw withContext(legacyErr);
+      const err = new Error(
+        'X refused the website card (invalid card URI) on every route we can use, and nothing was posted. ' +
+        'This usually means X changed how cards may be attached to posts. ' + (legacyErr.message ? `Last route: ${legacyErr.message}` : '')
+      );
+      err.cardUri = rawUri;
       throw withContext(err);
     }
   }
