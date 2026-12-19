@@ -86,6 +86,25 @@ function xErrorText(e) {
   return String(raw);
 }
 
+const RETRY_SCALE = Number(process.env.CARD_RETRY_SCALE) || 1;   // 1 = real waits; tests shrink it
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms * RETRY_SCALE));
+
+// The Ads API hands back a card URI such as "card://1234567890123456789". If X ever returns it in another shape (a bare id, a URL,
+// the id under another field) this rebuilds the canonical form, which is what CreateTweet expects.
+function normalizeCardUri(card) {
+  const candidates = [card && card.card_uri, card && card.id, card && card.card_id].filter(Boolean).map(String);
+  for (const c of candidates) {
+    const exact = c.match(/^card:\/\/(\d+)$/i);
+    if (exact) return `card://${exact[1]}`;
+  }
+  for (const c of candidates) {
+    const anyId = c.match(/(\d{10,})/);
+    if (anyId) return `card://${anyId[1]}`;
+  }
+  return '';
+}
+const isInvalidCardError = (text) => /invalid card/i.test(String(text || ''));
+
 function cleanXMessage(raw) {
   return String(raw)
     .replace(/<[^>]*>/g, ' ')            // stray HTML
@@ -523,10 +542,10 @@ class TwitterClient {
       );
     }
 
-    const graphqlPayload = {
+    const payloadFor = (cardUri) => ({
       variables: {
         tweet_text: (statusText || '').trim() || headline,
-        card_uri: card.card_uri,
+        card_uri: cardUri,
         media: { media_entities: [], possibly_sensitive: false },
         semantic_annotation_ids: [],
         dark_request: false
@@ -557,54 +576,84 @@ class TwitterClient {
       fieldToggles: {
         withArticleRichContentState: true
       }
-    };
+    });
 
     const gqlHeaders = { ...this.defaultHeaders, 'Content-Type': 'application/json' };
 
-    let lastError = null;
-    for (const host of ['https://api.x.com', 'https://x.com']) {
-      const url = `${host}/i/api/graphql/${queryId}/CreateTweet`;
+    // One CreateTweet attempt with the given card URI (api.x.com first, x.com if that host answers 404).
+    const sendTweet = async (cardUri) => {
+      let lastError = null;
+      for (const host of ['https://api.x.com', 'https://x.com']) {
+        const url = `${host}/i/api/graphql/${queryId}/CreateTweet`;
 
-      // 1) The network call. Only transport / HTTP errors are handled here (and may try the other host).
-      let gqlRes;
-      try {
-        gqlRes = await axios.post(url, graphqlPayload, { headers: gqlHeaders, timeout: 30000 });
-      } catch (e) {
-        lastError = e;
-        const status = e.response?.status;
-        const body = JSON.stringify(e.response?.data || e.message).slice(0, 300);
-        console.warn(`[GraphQL] CreateTweet via ${host} failed: HTTP ${status || 'n/a'} - ${body}`);
-        if (status && status !== 404) break;
-        continue;
+        // 1) The network call. Only transport / HTTP errors are handled here (and may try the other host).
+        let gqlRes;
+        try {
+          gqlRes = await axios.post(url, payloadFor(cardUri), { headers: gqlHeaders, timeout: 30000 });
+        } catch (e) {
+          lastError = e;
+          const status = e.response?.status;
+          const body = JSON.stringify(e.response?.data || e.message).slice(0, 300);
+          console.warn(`[GraphQL] CreateTweet via ${host} failed: HTTP ${status || 'n/a'} - ${body}`);
+          if (status && status !== 404) break;
+          continue;
+        }
+
+        // 2) The reply. HTTP 200 does NOT mean a post exists: success is ONLY declared when X hands back a real post ID.
+        const data = gqlRes.data;
+        const result = data?.data?.create_tweet?.tweet_results?.result;
+        const postId = result?.rest_id || result?.tweet?.rest_id;
+        if (postId && /^\d+$/.test(String(postId))) return { success: true, postId: String(postId), cardUri };
+
+        const apiErr = data?.errors?.[0];
+        const detail = apiErr
+          ? (apiErr.message || JSON.stringify(apiErr).slice(0, 200))
+          : 'X accepted the request but did not create the post (no post ID came back). This usually means X silently blocked it: ' +
+            'duplicate post text, a posting limit, or a restriction on the account. Nothing was posted. Change the text and try again.';
+        console.error(`[Publish] CreateTweet returned HTTP ${gqlRes.status} without a post ID. card=${cardUri} reply=${JSON.stringify(data).slice(0, 500)}`);
+        const err = new Error(cleanXMessage(detail) || detail);
+        err.cardUri = cardUri;
+        err.invalidCard = isInvalidCardError(detail);
+        throw err;
       }
 
-      // 2) The reply. HTTP 200 does NOT mean a post exists: X can answer 200 with errors, or with an empty result
-      //    when it silently blocks the post. Success is ONLY declared when X hands back a real post ID.
-      const data = gqlRes.data;
-      const result = data?.data?.create_tweet?.tweet_results?.result;
-      const postId = result?.rest_id || result?.tweet?.rest_id;
-      if (postId && /^\d+$/.test(String(postId))) return { success: true, postId: String(postId), cardUri: card.card_uri };
+      const status = lastError?.response?.status;
+      const rawMessage = xErrorText(lastError);
+      console.error(`[Publish] CreateTweet failed after card ${cardUri} was created: HTTP ${status || 'n/a'}, queryId=${queryId}, message=${rawMessage}`);
+      const err = new Error(cleanXMessage(rawMessage) || 'X rejected the post. Please try again.');
+      err.response = lastError?.response;
+      err.cardUri = cardUri;
+      err.invalidCard = isInvalidCardError(rawMessage);
+      throw err;
+    };
 
-      const apiErr = data?.errors?.[0];
-      const detail = apiErr
-        ? (apiErr.message || JSON.stringify(apiErr).slice(0, 200))
-        : 'X accepted the request but did not create the post (no post ID came back). This usually means X silently blocked it: ' +
-          'duplicate post text, a posting limit, or a restriction on the account. Nothing was posted. Change the text and try again.';
-      console.error(`[Publish] CreateTweet returned HTTP ${gqlRes.status} without a post ID. card=${card.card_uri} reply=${JSON.stringify(data).slice(0, 500)}`);
-      const err = new Error(cleanXMessage(detail) || detail);
-      err.cardUri = card.card_uri;
+    // "invalid card uri" means X would not accept the card we just made. A card created a moment ago may not be visible to the
+    // posting service yet, or the URI may need its canonical form. So: try as returned, then the canonical form after short waits,
+    // and as a last resort a brand-new card. Only "invalid card" errors are retried; anything else fails straight away.
+    const rawUri = String(card.card_uri);
+    const canonical = normalizeCardUri(card) || rawUri;
+    console.log(`[Publish] card created: card_uri=${rawUri} canonical=${canonical} fields=${Object.keys(card).join(',')}`);
+
+    let lastInvalid = null;
+    for (const [uri, waitMs] of [[rawUri, 0], [canonical, 1500], [canonical, 3500]]) {
+      if (waitMs) await sleep(waitMs);
+      try {
+        return await sendTweet(uri);
+      } catch (err) {
+        if (!err.invalidCard) throw err;
+        lastInvalid = err;
+        console.warn(`[Publish] X said the card is invalid (${uri}); retrying`);
+      }
+    }
+    try {
+      const fresh = await this.createVideoWebsiteCard(mediaId, headline, websiteUrl);
+      await sleep(1500);
+      return await sendTweet(normalizeCardUri(fresh) || String(fresh.card_uri));
+    } catch (err) {
+      if (err.invalidCard) err.message = `${err.message}. X rejected the card ${rawUri} and a fresh card as well; nothing was posted.`;
+      else if (!err.cardUri && lastInvalid) err.message = `${err.message} (after: ${lastInvalid.message})`;
       throw err;
     }
-
-    const status = lastError?.response?.status;
-    const rawMessage = xErrorText(lastError);
-    console.error(
-      `[Publish] CreateTweet failed after card ${card.card_uri} was created: HTTP ${status || 'n/a'}, queryId=${queryId}, message=${rawMessage}`
-    );
-    const err = new Error(cleanXMessage(rawMessage) || 'X rejected the post. Please try again.');
-    err.response = lastError?.response;
-    err.cardUri = card.card_uri;
-    throw err;
   }
 }
 
