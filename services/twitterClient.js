@@ -86,6 +86,10 @@ function xErrorText(e) {
   return String(raw);
 }
 
+// A CreateTweet queryId that is known to work (learned at run time) and a cached live scrape, shared by all requests.
+let learnedQueryId = '';
+let liveQueryCache = { id: '', at: 0 };
+const LIVE_QUERY_TTL_MS = 30 * 60 * 1000;
 const RETRY_SCALE = Number(process.env.CARD_RETRY_SCALE) || 1;   // 1 = real waits; tests shrink it
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms * RETRY_SCALE));
 
@@ -120,6 +124,7 @@ class TwitterClient {
     this.authToken = (authToken || '').trim();
     this.ct0 = (ct0 || '').trim();
     this.adsAccountId = (adsAccountId || '').trim();
+    this.sessionCookies = String(extraCookies || '');   // e.g. "twid=u%3D123..."
     this.cookieHeader = `auth_token=${this.authToken}; ct0=${this.ct0};${extraCookies ? ' ' + String(extraCookies).trim() + ';' : ''}`;
 
     // The Ads site uses its own public app bearer (the "authorization" header on ads-api.x.com requests).
@@ -239,6 +244,11 @@ class TwitterClient {
    * Returns null on total failure and fills this._scrapeNote with why.
    */
   async resolveCreateTweetQueryId() {
+    // A queryId that just worked for a real post wins over everything else (even an outdated TWITTER_CREATETWEET_QUERY_ID).
+    if (learnedQueryId) {
+      this._queryIdSource = 'learned from a successful post';
+      return learnedQueryId;
+    }
     // 0. Explicit override: always works, even if the package is missing from the serverless bundle.
     const forced = (process.env.TWITTER_CREATETWEET_QUERY_ID || '').trim();
     if (/^[a-zA-Z0-9_-]{10,}$/.test(forced)) {
@@ -269,6 +279,14 @@ class TwitterClient {
    * Fallback: scrape the queryId from live X client bundles.
    */
   async getLiveCreateTweetQueryId() {
+    const ttl = liveQueryCache.id ? LIVE_QUERY_TTL_MS : 5 * 60 * 1000;   // remember failures for 5 minutes too
+    if (liveQueryCache.at && Date.now() - liveQueryCache.at < ttl) return liveQueryCache.id || null;
+    const found = await this._scrapeLiveQueryId();
+    liveQueryCache = { id: found || '', at: Date.now() };
+    return found;
+  }
+
+  async _scrapeLiveQueryId() {
     const patterns = [
       /queryId\s*:\s*"([a-zA-Z0-9_-]{10,})"\s*,\s*operationName\s*:\s*"CreateTweet"/,
       /operationName\s*:\s*"CreateTweet"[\s\S]{0,200}?queryId\s*:\s*"([a-zA-Z0-9_-]{10,})"/,
@@ -524,6 +542,46 @@ class TwitterClient {
    * (the path that already works for you). The card carries the video, headline and URL,
    * so the post sends card_uri and NO media entities and NO appended headline/link text.
    */
+  /** Numeric id of the X account this session belongs to (the Ads API calls it as_user_id). */
+  async getUserId() {
+    if (this._userId) return this._userId;
+    // 1) the twid cookie is "u%3D<id>" (or "u=<id>"); it is the id of the logged-in account
+    const m = this.sessionCookies.match(/(?:^|;\s*)twid=([^;]+)/i);
+    if (m) {
+      const id = decodeURIComponent(m[1]).replace(/["']/g, '').match(/u=(\d+)/);
+      if (id) return (this._userId = id[1]);
+    }
+    // 2) otherwise ask the Ads account which user it publishes as
+    const res = await this._adsRequest('GET', `/accounts/${this.adsAccountId}/promotable_users`, undefined, 'Finding the X user for this Ads account');
+    const users = Array.isArray(res?.data) ? res.data : [];
+    const pick = users.find((u) => /FULL/i.test(u.promotable_user_type || '') && u.user_id) || users.find((u) => u.user_id);
+    if (!pick) throw new Error('Could not work out which X user this Ads account posts as. Add the twid cookie for this account.');
+    return (this._userId = String(pick.user_id));
+  }
+
+  /**
+   * Official route: the Ads API "tweet" endpoint with nullcast=false publishes an ordinary public Tweet with the card attached.
+   * It is the supported way to use a card_uri, and does not depend on X's internal GraphQL.
+   */
+  async postViaAdsApi(statusText, cardUri, headline) {
+    this._requireAds();
+    const userId = await this.getUserId();
+    const params = new URLSearchParams({
+      as_user_id: userId,
+      text: ((statusText || '').trim() || headline).slice(0, 280),
+      card_uri: cardUri,
+      nullcast: 'false'
+    });
+    const res = await this._adsRequest('POST', `/accounts/${this.adsAccountId}/tweet?${params}`, undefined, 'Posting through the Ads API');
+    const id = res?.data?.id_str || res?.data?.id;
+    if (!id || !/^\d+$/.test(String(id))) {
+      const e = new Error('The Ads API accepted the post but returned no post ID, so it may or may not have been posted. Check the X timeline before trying again.');
+      e.ambiguous = true;   // do NOT fall back to another route: that could post twice
+      throw e;
+    }
+    return String(id);
+  }
+
   async postTweet(statusText, mediaId, websiteUrl, headline) {
     if (!/^https?:\/\//i.test(websiteUrl)) {
       throw new Error('Your URL needs to start with https:// or http://. Check the address and try again');
@@ -532,7 +590,23 @@ class TwitterClient {
     // Step 1: create the card (nothing is posted yet, so a failure here is safe to retry)
     const card = await this.createVideoWebsiteCard(mediaId, headline, websiteUrl);
 
-    // Step 2: post via the web session with card_uri
+    // Step 2a: the official Ads API route. Only a clear rejection (HTTP 4xx) falls through to the web route below; a timeout,
+    // server error or a reply without a post ID is ambiguous (it may have posted), so those stop here instead of risking a duplicate.
+    let adsError = null;
+    if (process.env.POST_VIA_ADS_API !== '0') {
+      try {
+        const postId = await this.postViaAdsApi(statusText, String(card.card_uri), headline);
+        console.log(`[Publish] posted through the Ads API: ${postId}`);
+        return { success: true, postId, cardUri: card.card_uri, via: 'ads-api' };
+      } catch (err) {
+        const st = err.status;
+        console.warn(`[Publish] Ads API route failed (${st || 'no response'}): ${err.message}`);
+        if (err.ambiguous || !st || st >= 500) throw err;
+        adsError = err;
+      }
+    }
+
+    // Step 2b: post via the web session with card_uri
     const queryId = await this.resolveCreateTweetQueryId();
     if (!queryId) {
       throw new Error(
@@ -581,10 +655,10 @@ class TwitterClient {
     const gqlHeaders = { ...this.defaultHeaders, 'Content-Type': 'application/json' };
 
     // One CreateTweet attempt with the given card URI (api.x.com first, x.com if that host answers 404).
-    const sendTweet = async (cardUri) => {
+    const sendTweet = async (cardUri, qid = queryId) => {
       let lastError = null;
       for (const host of ['https://api.x.com', 'https://x.com']) {
-        const url = `${host}/i/api/graphql/${queryId}/CreateTweet`;
+        const url = `${host}/i/api/graphql/${qid}/CreateTweet`;
 
         // 1) The network call. Only transport / HTTP errors are handled here (and may try the other host).
         let gqlRes;
@@ -603,7 +677,7 @@ class TwitterClient {
         const data = gqlRes.data;
         const result = data?.data?.create_tweet?.tweet_results?.result;
         const postId = result?.rest_id || result?.tweet?.rest_id;
-        if (postId && /^\d+$/.test(String(postId))) return { success: true, postId: String(postId), cardUri };
+        if (postId && /^\d+$/.test(String(postId))) { if (qid !== queryId) learnedQueryId = qid; return { success: true, postId: String(postId), cardUri }; }
 
         const apiErr = data?.errors?.[0];
         const detail = apiErr
@@ -619,7 +693,7 @@ class TwitterClient {
 
       const status = lastError?.response?.status;
       const rawMessage = xErrorText(lastError);
-      console.error(`[Publish] CreateTweet failed after card ${cardUri} was created: HTTP ${status || 'n/a'}, queryId=${queryId}, message=${rawMessage}`);
+      console.error(`[Publish] CreateTweet failed after card ${cardUri} was created: HTTP ${status || 'n/a'}, queryId=${qid}, message=${rawMessage}`);
       const err = new Error(cleanXMessage(rawMessage) || 'X rejected the post. Please try again.');
       err.response = lastError?.response;
       err.cardUri = cardUri;
@@ -634,25 +708,50 @@ class TwitterClient {
     const canonical = normalizeCardUri(card) || rawUri;
     console.log(`[Publish] card created: card_uri=${rawUri} canonical=${canonical} fields=${Object.keys(card).join(',')}`);
 
+    // Order of attempts after "invalid card": (1) as returned, with the queryId we have; (2) with a freshly scraped queryId (an
+    // outdated queryId makes X judge the card by old rules; one that works is remembered for later posts); (3) the canonical URI;
+    // (4) once more after a short wait; (5) a brand-new card.
+    let bestQid = queryId;
     let lastInvalid = null;
-    for (const [uri, waitMs] of [[rawUri, 0], [canonical, 1500], [canonical, 3500]]) {
-      if (waitMs) await sleep(waitMs);
+    const withContext = (err) => {
+      if (adsError) err.message = `${err.message}. The official Ads API route was tried first and also failed: ${adsError.message}`;
+      return err;
+    };
+    const attempt = async (uri, qid) => {
       try {
-        return await sendTweet(uri);
+        return { ok: await sendTweet(uri, qid) };
       } catch (err) {
-        if (!err.invalidCard) throw err;
+        if (!err.invalidCard) throw withContext(err);
         lastInvalid = err;
-        console.warn(`[Publish] X said the card is invalid (${uri}); retrying`);
+        console.warn(`[Publish] X said the card is invalid (${uri}, queryId ${qid}); trying the next option`);
+        return null;
       }
+    };
+
+    let r = await attempt(rawUri, bestQid);
+    if (r) return r.ok;
+
+    const liveQid = await this.getLiveCreateTweetQueryId();
+    if (liveQid && liveQid !== bestQid) {
+      r = await attempt(rawUri, liveQid);
+      if (r) return r.ok;
     }
+    if (canonical !== rawUri) {
+      r = await attempt(canonical, bestQid);
+      if (r) return r.ok;
+    }
+    await sleep(1500);
+    r = await attempt(canonical, bestQid);
+    if (r) return r.ok;
+
     try {
       const fresh = await this.createVideoWebsiteCard(mediaId, headline, websiteUrl);
       await sleep(1500);
-      return await sendTweet(normalizeCardUri(fresh) || String(fresh.card_uri));
+      return await sendTweet(normalizeCardUri(fresh) || String(fresh.card_uri), bestQid);
     } catch (err) {
-      if (err.invalidCard) err.message = `${err.message}. X rejected the card ${rawUri} and a fresh card as well; nothing was posted.`;
+      if (err.invalidCard) err.message = `${err.message}. X rejected the card ${rawUri} and a fresh card as well; nothing was posted`;
       else if (!err.cardUri && lastInvalid) err.message = `${err.message} (after: ${lastInvalid.message})`;
-      throw err;
+      throw withContext(err);
     }
   }
 }
