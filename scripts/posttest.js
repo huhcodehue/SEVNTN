@@ -18,7 +18,12 @@ const fakeAxios = {
       return { status: 200, data: legacy.noId ? {} : { id_str: '1960000000000000001' } };
     }
     const urlQid = (url.match(/graphql\/([^/]+)\//) || [])[1];
-    gql.push({ card: payload.variables.card_uri, qid: urlQid, bodyQid: payload.queryId, loggedIn: payload.variables.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider, payload });
+    gql.push({
+      card: payload.variables.card_uri, qid: urlQid, bodyQid: payload.queryId,
+      loggedIn: payload.variables.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider,
+      liveEventCtx: payload.variables.__relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider,
+      payload
+    });
     const step = script.shift() || { ok: true };
     if (step.http400) { const e = new Error('Request failed'); e.response = { status: 400, data: { errors: [{ message: step.http400 }] } }; throw e; }
     if (step.error) return { status: 200, data: { errors: [{ message: step.error }] } };
@@ -61,7 +66,8 @@ const run = async (name, fn) => {
     const r = await post(makeClient([{ card_uri: 'card://1111111111111111111' }]));
     assert.strictEqual(r.postId, '1900000000000000001');
     assert.deepStrictEqual(gql.map((g) => g.card), ['card://1111111111111111111']);
-    assert.strictEqual(gql[0].loggedIn, true, 'the required logged-in provider variable is sent');
+    assert.strictEqual(gql[0].loggedIn, true, 'the "is logged in" provider variable is sent');
+    assert.strictEqual(gql[0].liveEventCtx, true, 'the "live event post context" provider variable is sent');
     assert.strictEqual(gql[0].bodyQid, gql[0].qid, 'the body queryId matches the URL queryId');
     assert.strictEqual(adsCalls.filter((x) => /\/tweet\?/.test(x)).length, 0, 'the Ads API tweet route is NOT used by default (X forbids organic posts there)');
     assert.strictEqual(legacyCalls.length, 0);
@@ -118,11 +124,12 @@ const run = async (name, fn) => {
     await post(makeClient([{ card_uri: 'card://2020202020202020202' }]));
     assert.strictEqual(gql[0].qid, 'LIVEQUERYID_abcdef', 'the next post goes straight to the queryId that worked');
   });
-  await run('X renaming the "logged in" variable is handled through an env override', async () => {
-    process.env.TWITTER_CREATETWEET_LOGGED_IN_VAR = 'some_new_name_x_uses';
+  await run('X asking for yet another provider variable can be added without a code change', async () => {
+    process.env.TWITTER_CREATETWEET_PROVIDER_VARS = JSON.stringify({ __relay_internal__pv__some_brand_new_flag: true });
     script = [{ ok: true }];
-    try { await post(makeClient([{ card_uri: 'card://2323232323232323232' }])); } finally { delete process.env.TWITTER_CREATETWEET_LOGGED_IN_VAR; }
-    assert.strictEqual(gql[0].payload.variables.some_new_name_x_uses, true);
+    try { await post(makeClient([{ card_uri: 'card://2323232323232323232' }])); } finally { delete process.env.TWITTER_CREATETWEET_PROVIDER_VARS; }
+    assert.strictEqual(gql[0].payload.variables.__relay_internal__pv__some_brand_new_flag, true);
+    assert.strictEqual(gql[0].loggedIn, true, 'the confirmed variables are still sent alongside the override');
   });
   await run('feature flags copied from a real request can be supplied through the environment', async () => {
     process.env.TWITTER_CREATETWEET_FEATURES = JSON.stringify({ some_new_flag: true });
