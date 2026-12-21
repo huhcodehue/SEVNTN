@@ -651,8 +651,12 @@ class TwitterClient {
       );
     }
 
-    const basePayload = (cardUri) => ({
+    const basePayload = (cardUri, qid) => ({
+      queryId: qid,
       variables: {
+        // Current CreateTweet query IDs require this "provider variable" confirming the request is made as a logged-in
+        // user. Its exact name changes with X's build, so TWITTER_CREATETWEET_LOGGED_IN_VAR overrides it if X renames it again.
+        [process.env.TWITTER_CREATETWEET_LOGGED_IN_VAR || '__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider']: true,
         tweet_text: (statusText || '').trim() || headline,
         card_uri: cardUri,
         media: { media_entities: [], possibly_sensitive: false },
@@ -686,8 +690,8 @@ class TwitterClient {
         withArticleRichContentState: true
       }
     });
-    const payloadFor = (cardUri) => {
-      const p = basePayload(cardUri);
+    const payloadFor = (cardUri, qid) => {
+      const p = basePayload(cardUri, qid);
       const features = jsonEnv('TWITTER_CREATETWEET_FEATURES');
       const toggles = jsonEnv('TWITTER_CREATETWEET_FIELD_TOGGLES');
       if (features) p.features = features;
@@ -706,7 +710,7 @@ class TwitterClient {
         // 1) The network call. Only transport / HTTP errors are handled here (and may try the other host).
         let gqlRes;
         try {
-          gqlRes = await axios.post(url, payloadFor(cardUri), { headers: gqlHeaders, timeout: 30000 });
+          gqlRes = await axios.post(url, payloadFor(cardUri, qid), { headers: gqlHeaders, timeout: 30000 });
         } catch (e) {
           lastError = e;
           const status = e.response?.status;
