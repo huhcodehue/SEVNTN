@@ -17,7 +17,8 @@ const fakeAxios = {
       if (legacy.status) { const e = new Error('legacy failed'); e.response = { status: legacy.status, data: { errors: [{ message: legacy.message || 'denied' }] } }; throw e; }
       return { status: 200, data: legacy.noId ? {} : { id_str: '1960000000000000001' } };
     }
-    gql.push({ card: payload.variables.card_uri, qid: (url.match(/graphql\/([^/]+)\//) || [])[1], payload });
+    const urlQid = (url.match(/graphql\/([^/]+)\//) || [])[1];
+    gql.push({ card: payload.variables.card_uri, qid: urlQid, bodyQid: payload.queryId, loggedIn: payload.variables.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider, payload });
     const step = script.shift() || { ok: true };
     if (step.http400) { const e = new Error('Request failed'); e.response = { status: 400, data: { errors: [{ message: step.http400 }] } }; throw e; }
     if (step.error) return { status: 200, data: { errors: [{ message: step.error }] } };
@@ -60,6 +61,8 @@ const run = async (name, fn) => {
     const r = await post(makeClient([{ card_uri: 'card://1111111111111111111' }]));
     assert.strictEqual(r.postId, '1900000000000000001');
     assert.deepStrictEqual(gql.map((g) => g.card), ['card://1111111111111111111']);
+    assert.strictEqual(gql[0].loggedIn, true, 'the required logged-in provider variable is sent');
+    assert.strictEqual(gql[0].bodyQid, gql[0].qid, 'the body queryId matches the URL queryId');
     assert.strictEqual(adsCalls.filter((x) => /\/tweet\?/.test(x)).length, 0, 'the Ads API tweet route is NOT used by default (X forbids organic posts there)');
     assert.strictEqual(legacyCalls.length, 0);
   });
@@ -110,9 +113,16 @@ const run = async (name, fn) => {
     const r1 = await post(makeClient([{ card_uri: 'card://1919191919191919191' }], '', 'LIVEQUERYID_abcdef'));
     assert.ok(r1.postId);
     assert.notStrictEqual(gql[0].qid, 'LIVEQUERYID_abcdef'); assert.strictEqual(gql[1].qid, 'LIVEQUERYID_abcdef');
+    assert.strictEqual(gql[1].bodyQid, 'LIVEQUERYID_abcdef', 'the retry\'s body queryId matches its own URL, not the first attempt\'s');
     gql.length = 0; script = [{ ok: true }];
     await post(makeClient([{ card_uri: 'card://2020202020202020202' }]));
     assert.strictEqual(gql[0].qid, 'LIVEQUERYID_abcdef', 'the next post goes straight to the queryId that worked');
+  });
+  await run('X renaming the "logged in" variable is handled through an env override', async () => {
+    process.env.TWITTER_CREATETWEET_LOGGED_IN_VAR = 'some_new_name_x_uses';
+    script = [{ ok: true }];
+    try { await post(makeClient([{ card_uri: 'card://2323232323232323232' }])); } finally { delete process.env.TWITTER_CREATETWEET_LOGGED_IN_VAR; }
+    assert.strictEqual(gql[0].payload.variables.some_new_name_x_uses, true);
   });
   await run('feature flags copied from a real request can be supplied through the environment', async () => {
     process.env.TWITTER_CREATETWEET_FEATURES = JSON.stringify({ some_new_flag: true });
