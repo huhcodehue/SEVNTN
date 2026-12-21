@@ -651,12 +651,20 @@ class TwitterClient {
       );
     }
 
+    // Current CreateTweet query IDs require several Relay "provider variables" to be present. X's GraphQL endpoint reports only
+    // ONE missing variable per request, so they surface one at a time as different accounts post (seen so far: an "is logged in"
+    // flag, and a "live event post context" flag; both default true below since that is what the real client sends for an
+    // ordinary post). TWITTER_CREATETWEET_PROVIDER_VARS adds or overrides any more X asks for, with NO code change: set it to
+    // JSON copied from a captured request's `variables`, e.g. {"__relay_internal__pv__new_name_from_error_message":true}.
+    const CONFIRMED_PROVIDER_VARS = {
+      __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider: true
+    };
     const basePayload = (cardUri, qid) => ({
       queryId: qid,
       variables: {
-        // Current CreateTweet query IDs require this "provider variable" confirming the request is made as a logged-in
-        // user. Its exact name changes with X's build, so TWITTER_CREATETWEET_LOGGED_IN_VAR overrides it if X renames it again.
-        [process.env.TWITTER_CREATETWEET_LOGGED_IN_VAR || '__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider']: true,
+        ...CONFIRMED_PROVIDER_VARS,
+        ...(jsonEnv('TWITTER_CREATETWEET_PROVIDER_VARS') || {}),
         tweet_text: (statusText || '').trim() || headline,
         card_uri: cardUri,
         media: { media_entities: [], possibly_sensitive: false },
