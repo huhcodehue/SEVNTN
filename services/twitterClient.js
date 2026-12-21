@@ -656,48 +656,54 @@ class TwitterClient {
     // flag, and a "live event post context" flag; both default true below since that is what the real client sends for an
     // ordinary post). TWITTER_CREATETWEET_PROVIDER_VARS adds or overrides any more X asks for, with NO code change: set it to
     // JSON copied from a captured request's `variables`, e.g. {"__relay_internal__pv__new_name_from_error_message":true}.
+    // Confirmed set of 12 Relay "provider variables", captured directly from a real, current x.com CreateTweet request
+    // (DevTools -> right-click the request -> Copy as fetch, on a live post). This is the ACTUAL shape X's own client sends
+    // for this queryId. It uses NONE of the older top-level `features` / `fieldToggles` blocks or the `dark_request` flag
+    // the previous version of this code sent - those are left out entirely now, to match exactly what X itself sends.
+    // TWITTER_CREATETWEET_PROVIDER_VARS can still add or override any of these, e.g. if X adds a new one later: set it to
+    // JSON copied from a fresh capture's `variables`, e.g. {"__relay_internal__pv__new_name_from_error_message":true}.
     const CONFIRMED_PROVIDER_VARS = {
       __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
-      __relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider: true
+      __relay_internal__pv__replydownvoteenabledrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider: true,
+      __relay_internal__pv__brandpartnerlabelenabledrelayprovider: false,
+      __relay_internal__pv__brandpartnerreviewenabledrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturestweetcomponentsmediavideochaptersfetchenabledrelayprovider: false,
+      __relay_internal__pv__composerv2enabledrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider: true
     };
     const basePayload = (cardUri, qid) => ({
       queryId: qid,
       variables: {
-        ...CONFIRMED_PROVIDER_VARS,
-        ...(jsonEnv('TWITTER_CREATETWEET_PROVIDER_VARS') || {}),
+        // Fields a real post always carries, even when unused: the real client sends these as null, not omitted or [].
         tweet_text: (statusText || '').trim() || headline,
+        geo: null,
+        content_disclosure_options: null,
+        conversation_control: null,
+        exclusive_tweet_control_options: null,
+        premium_tweet_control_options: null,
+        semantic_annotation_ids: null,
+        media: mediaId ? { media_entities: [{ media_id: String(mediaId), tagged_users: [] }], possibly_sensitive: false } : null,
         card_uri: cardUri,
-        media: { media_entities: [], possibly_sensitive: false },
-        semantic_annotation_ids: [],
-        dark_request: false
-      },
-      features: {
-        interactive_text: true,
-        longform_notetweets_consumption_enabled: true,
-        longform_notetweets_inline_media_enabled: true,
-        longform_notetweets_rich_text_read_enabled: true,
-        responsive_web_edit_tweet_api_enabled: true,
-        responsive_web_enhance_cards_enabled: false,
-        responsive_web_graphql_exclude_directive_enabled: true,
-        responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
-        responsive_web_graphql_timeline_navigation_enabled: true,
-        responsive_web_media_download_video_enabled: false,
-        responsive_web_text_conversations_enabled: false,
-        responsive_web_twitter_article_tweet_consumption_enabled: true,
-        responsive_web_twitter_blue_verified_badge_is_enabled: true,
-        rweb_video_timestamps_enabled: true,
-        standardized_nudges_misinfo: true,
-        tweet_awards_web_tipping_enabled: false,
-        tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
-        tweetypie_unmention_optimization_enabled: true,
-        verified_phone_label_enabled: false,
-        vibe_api_enabled: true,
-        view_counts_everywhere_api_enabled: true
-      },
-      fieldToggles: {
-        withArticleRichContentState: true
+        attachment_url: null,
+        reply: null,
+        engagement_request: null,
+        batch_compose: null,
+        edit_options: null,
+        cashtag_attachment_options: null,
+        semantic_annotation_options: { source: 'Htl' },
+        intimate_media_attestation_options: null,
+        isEdit: false,
+        ...CONFIRMED_PROVIDER_VARS,
+        ...(jsonEnv('TWITTER_CREATETWEET_PROVIDER_VARS') || {})
       }
     });
+    // Only used if TWITTER_CREATETWEET_FEATURES / _FIELD_TOGGLES are explicitly set (e.g. for an older queryId that still
+    // expects them); the confirmed real request above sends neither, so by default nothing is added here.
     const payloadFor = (cardUri, qid) => {
       const p = basePayload(cardUri, qid);
       const features = jsonEnv('TWITTER_CREATETWEET_FEATURES');
