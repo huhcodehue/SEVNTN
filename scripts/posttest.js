@@ -18,12 +18,7 @@ const fakeAxios = {
       return { status: 200, data: legacy.noId ? {} : { id_str: '1960000000000000001' } };
     }
     const urlQid = (url.match(/graphql\/([^/]+)\//) || [])[1];
-    gql.push({
-      card: payload.variables.card_uri, qid: urlQid, bodyQid: payload.queryId,
-      loggedIn: payload.variables.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider,
-      liveEventCtx: payload.variables.__relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider,
-      payload
-    });
+    gql.push({ card: payload.variables.card_uri, qid: urlQid, bodyQid: payload.queryId, payload });
     const step = script.shift() || { ok: true };
     if (step.http400) { const e = new Error('Request failed'); e.response = { status: 400, data: { errors: [{ message: step.http400 }] } }; throw e; }
     if (step.error) return { status: 200, data: { errors: [{ message: step.error }] } };
@@ -66,9 +61,33 @@ const run = async (name, fn) => {
     const r = await post(makeClient([{ card_uri: 'card://1111111111111111111' }]));
     assert.strictEqual(r.postId, '1900000000000000001');
     assert.deepStrictEqual(gql.map((g) => g.card), ['card://1111111111111111111']);
-    assert.strictEqual(gql[0].loggedIn, true, 'the "is logged in" provider variable is sent');
-    assert.strictEqual(gql[0].liveEventCtx, true, 'the "live event post context" provider variable is sent');
     assert.strictEqual(gql[0].bodyQid, gql[0].qid, 'the body queryId matches the URL queryId');
+    const v = gql[0].payload.variables;
+    // The 12 confirmed provider variables, exactly as captured from a real x.com CreateTweet request.
+    const EXPECTED_PROVIDER_VARS = {
+      __relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider: true,
+      __relay_internal__pv__replydownvoteenabledrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturestweetcomponentspostctapostctafetchenabledrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestweetcomponentsgrokanalyzepostrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestranslationgroktranslatedpostenabledrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestranslationnoteautotranslationenabledrelayprovider: true,
+      __relay_internal__pv__brandpartnerlabelenabledrelayprovider: false,
+      __relay_internal__pv__brandpartnerreviewenabledrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturestweetcomponentsmediavideochaptersfetchenabledrelayprovider: false,
+      __relay_internal__pv__composerv2enabledrelayprovider: false,
+      __relay_internal__pv__xclientsfeaturestweetliveeventpostcontextliveeventpostcontextenabledrelayprovider: true,
+      __relay_internal__pv__xclientsfeaturestweetsportspostcontextenabledrelayprovider: true
+    };
+    for (const [k, expected] of Object.entries(EXPECTED_PROVIDER_VARS)) {
+      assert.strictEqual(v[k], expected, `provider variable ${k} should be ${expected}`);
+    }
+    assert.strictEqual(v.semantic_annotation_ids, null, 'semantic_annotation_ids is null (not []), matching the real client');
+    assert.strictEqual(v.isEdit, false);
+    assert.deepStrictEqual(v.semantic_annotation_options, { source: 'Htl' });
+    assert.strictEqual(v.geo, null); assert.strictEqual(v.reply, null); assert.strictEqual(v.attachment_url, null);
+    assert.deepStrictEqual(v.media, { media_entities: [{ media_id: '1234567890123', tagged_users: [] }], possibly_sensitive: false });
+    assert.strictEqual(gql[0].payload.features, undefined, 'no top-level features block (the real client does not send one)');
+    assert.strictEqual(gql[0].payload.fieldToggles, undefined, 'no top-level fieldToggles block either');
     assert.strictEqual(adsCalls.filter((x) => /\/tweet\?/.test(x)).length, 0, 'the Ads API tweet route is NOT used by default (X forbids organic posts there)');
     assert.strictEqual(legacyCalls.length, 0);
   });
@@ -129,7 +148,7 @@ const run = async (name, fn) => {
     script = [{ ok: true }];
     try { await post(makeClient([{ card_uri: 'card://2323232323232323232' }])); } finally { delete process.env.TWITTER_CREATETWEET_PROVIDER_VARS; }
     assert.strictEqual(gql[0].payload.variables.__relay_internal__pv__some_brand_new_flag, true);
-    assert.strictEqual(gql[0].loggedIn, true, 'the confirmed variables are still sent alongside the override');
+    assert.strictEqual(gql[0].payload.variables.__relay_internal__pv__xclientsfeaturesappviewerisloggedinrelayprovider, true, 'the confirmed variables are still sent alongside the override');
   });
   await run('feature flags copied from a real request can be supplied through the environment', async () => {
     process.env.TWITTER_CREATETWEET_FEATURES = JSON.stringify({ some_new_flag: true });
